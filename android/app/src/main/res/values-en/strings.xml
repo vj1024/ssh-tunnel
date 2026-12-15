@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SSH Tunnel</string>
+    <string name="notification_channel">Tunnel status</string>
+    <string name="notification_stop_all">Stop all</string>
+    <string name="notification_needs_attention">%1$d servers need attention</string>
+    <string name="notification_online">%1$d/%2$d online</string>
+    <string name="notification_offline">No server is online</string>
+    <string name="engine_not_ready">The engine is not ready yet</string>
+    <string name="log_config_discarded">The saved configuration could not be decrypted (device reset or lost key); started empty. The old file is kept as config.bin.unreadable</string>
+</resources>

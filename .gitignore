@@ -1,0 +1,30 @@
+# Build output
+/bin/
+/ui/dist/*
+!/ui/dist/index.html
+/ui/node_modules/
+*.exe
+*.msi
+*.apk
+*.aab
+*.syso
+
+# Android build artifacts: the Go engine AAR and the copied web UI
+# (scripts/build-android-engine.sh, scripts/build-android.sh)
+/android/app/libs/
+/android/app/src/main/assets/
+
+# Release signing secrets
+/android/keystore.properties
+
+# Gradle / Android build state
+/android/.gradle/
+/android/.kotlin/
+/android/**/build/
+/android/local.properties
+*.iml
+.idea/
+
+# Local secrets
+*.keystore
+*.jks

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SSH 隧道</string>
+    <string name="notification_channel">隧道状态</string>
+    <string name="notification_stop_all">全部停止</string>
+    <string name="notification_needs_attention">%1$d 个服务器需要处理</string>
+    <string name="notification_online">%1$d/%2$d 在线</string>
+    <string name="notification_offline">没有在线的服务器</string>
+    <string name="engine_not_ready">引擎尚未就绪</string>
+    <string name="log_config_discarded">之前保存的配置无法解密（设备重置或密钥失效），已从空配置启动；原文件保留为 config.bin.unreadable</string>
+</resources>

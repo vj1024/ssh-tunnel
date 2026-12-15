@@ -1,0 +1,172 @@
+# SSH Tunnel
+
+把远程服务器上**只监听 localhost 的端口**，通过加密的 SSH 连接映射到本机或手机上访问，不需要把端口暴露到公网。
+
+一套 Go 引擎和一套 Web 界面，三种形态：
+
+| 形态 | 说明 | 状态 |
+|---|---|---|
+| Windows 托盘应用（Wails v3 + WebView2） | 关窗口最小化到托盘，可开机自启 | 已在真实窗口里做过端到端验证 |
+| 无界面服务端（HTTP + SSE） | 自己用浏览器访问，也用于开发和调试 | 有测试覆盖 |
+| Android 应用（Kotlin WebView 壳 + gomobile） | 前台服务保持隧道，通知栏显示状态 | 已能构建出 APK，**还没有在真机上运行验证** |
+
+## 功能
+
+- **多服务器、多隧道**：每台服务器一条 SSH 会话，被它的所有隧道共用；支持本地端口转发（等同 `ssh -L`）和 SOCKS5（无认证，仅 CONNECT）。
+- **自动重连**：网络错误按 1 秒起、翻倍到 60 秒的上限重试（带随机抖动），会话稳定 2 分钟后重置；网络切换（换 Wi-Fi、断网再连）立即触发重连。重连期间本地监听端口保持不变，新的本地连接最多等 3 秒让会话恢复。
+- **保活**：每隔一段时间发送 OpenSSH 风格的保活请求（`keepalive@openssh.com`），默认 20 秒一次、5 秒超时、连续 3 次无响应就判定连接失效并重连。界面上显示往返延迟。
+- **主机指纹固定**：第一次连接时显示服务器的 `SHA256:` 指纹，确认后才发送密码或私钥；之后指纹变化会告警并停止连接，直到你确认更新。
+- **凭据加密保存**：Windows 用 DPAPI，Android 用 Keystore（AES-GCM）。
+- **默认只监听 127.0.0.1**：映射出来的端口只在本机可达，不会变成新的公网入口。
+- **Windows**：关闭窗口收进托盘、开机自启（静默启动到托盘）、托盘菜单里开关单条隧道。
+- **Android**：前台服务保持隧道运行，通知栏显示状态，网络切换时立即重连；可选“稳定模式”（熄屏时保持唤醒，减少掉线，更耗电）。
+- 中文/英文界面，浅色/深色主题，日志和流量统计，单独开关每条隧道。
+
+## 目录
+
+```
+engine/        与界面无关的引擎：SSH 拨号、保活与重连、端口转发、SOCKS5、配置、日志、JSON API
+engine/mobile/ gomobile 绑定（给 Android 用）
+web.go         把 ui/dist 嵌入可执行文件
+ui/            React 19 + TypeScript + Vite + Tailwind 界面，三个形态共用
+internal/
+  winshell/      Windows 托盘壳（Wails）
+  securestore/   凭据的静态加密（DPAPI）
+  platform/      各平台的附加能力（打开链接、开机自启…）
+  testsshd/      进程内的测试 SSH 服务器
+  netmon/        轮询本机网络变化
+  assets/        图标
+cmd/
+  windows/       Windows 托盘应用
+  sshtunnel/     无界面服务端
+  testsshd/      开发用的 SSH 服务器
+  genicons/      生成图标
+android/       Android 工程
+scripts/       构建和验证脚本
+```
+
+## 构建与运行
+
+需要 Go（见 `go.mod` 中的版本）和 Node.js 20 以上。脚本是 bash 脚本，在 Windows 上用 Git Bash 运行。
+
+### Windows
+
+```bash
+scripts/build-windows.sh
+# 输出 bin/ssh-tunnel.exe（托盘应用）和 bin/sshtunnel-headless.exe（无界面服务端）
+```
+
+脚本在 `ui/dist` 缺失时自动构建界面，并用 go-winres 给可执行文件加上图标、清单和版本信息。
+
+直接运行 `bin/ssh-tunnel.exe` 即可。配置保存在 `%APPDATA%\ssh-tunnel\config.json`（DPAPI 加密，只能由当前 Windows 用户解密）。
+
+| 参数 | 说明 |
+|---|---|
+| `-data <目录>` | 改用别的数据目录 |
+| `-hidden` | 启动后不显示窗口，只在托盘里（开机自启用的就是它） |
+
+在“设置”里打开“开机自启”会写入当前用户的注册表启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，项名 `com.vj1024.sshtunnel`）；关掉开关会删除它。默认点关闭按钮是收进托盘而不是退出，隧道继续运行；要退出用托盘菜单里的“退出”，或者在设置里关掉“关闭窗口时最小化到托盘”。
+
+### 无界面服务端
+
+```bash
+bin/sshtunnel-headless.exe            # 监听 http://127.0.0.1:7390
+bin/sshtunnel-headless.exe -addr 127.0.0.1:7390 -data /path/to/data -open
+```
+
+浏览器打开 `http://127.0.0.1:7390` 使用。注意两点：这里的配置文件是**明文 JSON**（没有 DPAPI），而且应当只监听本机回环地址。服务端只接受 `Content-Type: application/json` 的请求，并校验 `Host` 和 `Origin`，用来挡住 DNS 重绑定和跨站请求。
+
+### 构建 Android
+
+在 Windows / Go / Node 之外还需要：
+
+| 组件 | 用到的版本 | 用途 |
+|---|---|---|
+| JDK 17 以上 | Temurin 21 | 运行 Gradle |
+| Android SDK 命令行工具 | `commandlinetools-win-13114758` | `sdkmanager` |
+| `platform-tools`、`build-tools;37.0.0`、`platforms;android-37.0` | | 编译应用。注意这个平台的包名是 `android-37.0`，不是 `android-37` |
+| NDK | `30.0.16248370` | 把 Go 引擎编成 Android 库 |
+| gomobile | 见 `go.mod` 的 `tool` 指令 | 同上 |
+
+SDK 组件用 `sdkmanager` 装（先 `sdkmanager --licenses` 接受许可）。gomobile 要求它所用的 `golang.org/x/mobile` 在本模块的依赖里，`go.mod` 已经用 `tool golang.org/x/mobile/cmd/gobind` 记下了这一点，所以只需要：
+
+```bash
+go install golang.org/x/mobile/cmd/gomobile@latest
+```
+
+构建脚本通过环境变量 `JAVA_HOME`、`ANDROID_HOME`（可选 `ANDROID_NDK_HOME`）找这些工具。没有导出它们时，会读 `android/local.properties`（不入库），里面用标准的 `sdk.dir` 写 SDK 的位置，`java.home` 写 JDK 的位置：
+
+```properties
+sdk.dir=D\:\\android-toolchain\\android-sdk
+java.home=D\:\\android-toolchain\\jdk\\jdk-21.0.13.1+2
+```
+
+（`sdk.dir` 就是 Android Studio 写的那种转义过的 Windows 路径。）
+
+然后：
+
+```bash
+scripts/build-android.sh
+# 输出 bin/ssh-tunnel-<版本>.apk
+```
+
+脚本先把 Go 引擎编成 `android/app/libs/engine.aar`（arm64），把界面拷进 assets，再调用 Gradle。改了 `engine/` 下的代码要重新跑它，引擎才会更新。在 `android/keystore.properties` 里写 `storeFile`、`storePassword`、`keyAlias`、`keyPassword` 可以用自己的密钥签名；没有的话用调试密钥——自己安装可以，不要拿来发布。
+
+最低支持 Android 8.0（API 26），包名 `com.vj1024.sshtunnel`。
+
+## 开发
+
+```bash
+go test ./...                              # 全部测试
+go test -race -count=1 ./engine/           # 引擎 + 竞态检测
+go run ./cmd/testsshd                      # 测试 SSH 服务器：127.0.0.1:2222，用户 test / 密码 test
+                                           # 它有一个只有自己能访问的演示页：127.0.0.1:3000
+(cd ui && npm install && npm run dev)      # 界面开发服务器，/api 代理到 127.0.0.1:7390
+node scripts/e2e-windows.mjs               # 驱动真实的 Windows 窗口走完整流程
+node scripts/e2e-windows.mjs --autostart   # 另外开关一次开机自启（会写入再删除注册表启动项）
+(cd android && ./gradlew :app:lintRelease) # Android Lint，报告在 android/app/build/reports/
+```
+
+`scripts/e2e-windows.mjs` 会自己启动测试 SSH 服务器和 `bin/ssh-tunnel.exe`（空配置、临时数据目录），通过 WebView2 的 DevTools 端口操作界面：添加服务器、确认指纹、通过隧道访问、开关隧道、输错密码再改对、服务器换了指纹被拒绝、删除服务器。失败时把窗口截图存到 `bin/e2e-failed.png`，并打印窗口文字和引擎状态。
+
+想自己看真实窗口里的情况：
+
+```bash
+SSH_TUNNEL_DEBUG_PORT=9333 bin/ssh-tunnel.exe -data /tmp/some-dir
+node scripts/webview-check.mjs --eval "document.title" --screenshot shot.png
+```
+
+### 引擎 API
+
+界面和各平台壳都通过同一个 JSON 接口和引擎通话：`Call(method, params)` 返回 JSON，事件通过订阅推送（`state`、`log`、`config`）。
+
+| 方法 | 参数 | 说明 |
+|---|---|---|
+| `config.get` | | 完整配置 |
+| `server.save` | `{server}` | 新增或修改服务器（含它的隧道）；没有 ID 的是新增 |
+| `server.delete` | `{id}` | 删除服务器及其隧道 |
+| `server.retry` | `{id}` | 立即重试处于错误状态的服务器 |
+| `tunnel.setEnabled` | `{id, enabled}` | 开关一条隧道 |
+| `hostkey.confirm` | `{serverId, fingerprint}` | 确认主机指纹；只接受服务器确实出示过的指纹 |
+| `settings.save` | `{settings}` | 保存设置，各平台自己的设置放在 `settings.platform` |
+| `state.get` | | 每台服务器、每条隧道的实时状态 |
+| `logs.get` | `{afterSeq?, limit?}` | 读取日志 |
+| `logs.clear` | | 清空日志 |
+| `platform.get` | | 当前平台的信息、能力和设置 |
+| `platform.openUrl` | `{url}` | 用系统浏览器打开 http/https 链接 |
+| `platform.batteryGuide` | | Android：引导关闭电池优化 |
+| `platform.quit` | | Windows：退出程序 |
+
+连接错误分为几类，决定了引擎怎么处理：`network`（自动重试）、`auth` / `config` / `hostkey_mismatch`（停下来等人处理）、`hostkey`（等待确认指纹）。
+
+## 安全说明
+
+- 隧道只在本地监听（默认 `127.0.0.1`）。如果把监听地址改成 `0.0.0.0`，同一网络里的其他机器就能通过你的电脑访问服务器上的端口，请只在清楚后果时这么做。
+- SOCKS5 没有认证，理由同上：它只应该在本机可用。
+- 指纹确认是“首次信任”模式：第一次连接时请通过别的渠道（比如在服务器上运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`）核对一下指纹。
+- 私钥口令、密码都保存在加密的配置文件里；但它们在运行时存在于进程内存中，这是使用它们的代价。
+
+## 后续计划
+
+- 通过跳板机连接（`ProxyJump` 那样的多跳）。
+- Android 版在真机上的验证（保活、后台限制、开机自启）。

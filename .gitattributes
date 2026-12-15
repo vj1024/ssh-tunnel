@@ -1,0 +1,5 @@
+# Scripts must keep LF to run on any system; Windows batch files need CRLF.
+# Everything else follows each clone's core.autocrlf setting.
+*.sh text eol=lf
+gradlew text eol=lf
+*.bat text eol=crlf
