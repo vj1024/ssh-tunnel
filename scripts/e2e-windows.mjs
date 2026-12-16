@@ -234,6 +234,16 @@ try {
   console.log("1. first run");
   await waitFor("document.body.innerText.includes('添加服务器')", "the empty state");
   check("the window shows the empty state", await evaluate("__t.text().includes('0/0 在线')"));
+  await evaluate("__t.button('设置').click(), true");
+  await waitFor("__t.text().includes('通用')", "the settings tab");
+  check(
+    "the settings offer the Windows options and nothing of Android's",
+    await evaluate(`
+      __t.text().includes('开机自启') && __t.text().includes('关闭窗口时最小化到托盘') &&
+      __t.text().split('开机自启').length === 2 && !__t.text().includes('Android') && !__t.text().includes('稳定模式')`),
+  );
+  await evaluate("__t.button('隧道').click(), true");
+  await waitFor("__t.text().includes('添加服务器')", "the tunnels tab");
 
   console.log("2. add a server");
   fingerprint = await startSshd(sshPort, httpPort);

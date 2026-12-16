@@ -122,6 +122,7 @@ const zh: Dict = {
   "settings.stableModeHelp": "熄屏时保持唤醒以减少掉线，会增加耗电",
   "settings.batteryGuide": "电池优化设置",
   "settings.batteryHelp": "请把本应用设为「不受限制」或「无限制」，否则系统会断开后台连接",
+  "settings.batteryOpen": "去设置",
   "settings.about": "关于",
   "settings.versionUnknown": "未知版本",
 };
@@ -243,6 +244,7 @@ const en: Dict = {
   "settings.stableModeHelp": "Keeps the device awake with the screen off to reduce dropouts; uses more battery",
   "settings.batteryGuide": "Battery optimization",
   "settings.batteryHelp": 'Set the app to "Unrestricted", otherwise the system may cut background connections',
+  "settings.batteryOpen": "Open settings",
   "settings.about": "About",
   "settings.versionUnknown": "unknown version",
 };

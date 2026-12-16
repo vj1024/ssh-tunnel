@@ -1,5 +1,5 @@
-// 设置 screen: general preferences plus shell-specific options gated by the
-// platform info. Every change saves immediately with the merged settings.
+// 设置 screen: general preferences plus the options of the shell the UI runs
+// in. Every change saves immediately with the merged settings.
 
 import { BatteryCharging } from "lucide-react";
 import type { ReactNode } from "react";
@@ -18,12 +18,11 @@ export function SettingsScreen() {
   const feat = (f: string) => has(platform?.features, f);
   const id = platform?.id ?? "";
 
-  // A platform key is shown when the shell advertises the matching feature
-  // or identifies itself as the platform that owns the key.
-  const showWindows = id === "windows" || feat("autostart") || feat("tray");
-  const showWindowsAutostart = id === "windows" || feat("autostart");
-  const showAndroid = id === "android" || feat("wakeLock") || feat("battery") || feat("autostart");
-  const showAndroidAutostart = id === "android" || feat("autostart");
+  // Only the shell's own options are shown. The features cannot tell the two
+  // sections apart ("autostart" exists on Windows and on Android), so the
+  // sections follow the platform id and the features decide what is inside.
+  const isWindows = id === "windows";
+  const isAndroid = id === "android";
 
   // Shell-specific booleans live in settings.platform; fall back to the
   // defaults the shell reported in platform.get.
@@ -65,9 +64,9 @@ export function SettingsScreen() {
         />
       </Card>
 
-      {showWindows && (
+      {isWindows && (
         <Card title={t("settings.windows")}>
-          {showWindowsAutostart && (
+          {feat("autostart") && (
             <SwitchRow
               label={t("settings.autostart")}
               checked={platformVal("autostart")}
@@ -84,7 +83,7 @@ export function SettingsScreen() {
         </Card>
       )}
 
-      {showAndroid && (
+      {isAndroid && (
         <Card title={t("settings.android")}>
           {feat("wakeLock") && (
             <SwitchRow
@@ -94,7 +93,7 @@ export function SettingsScreen() {
               onChange={(v) => setPlatformVal("stableMode", v)}
             />
           )}
-          {showAndroidAutostart && (
+          {feat("autostart") && (
             <SwitchRow
               label={t("settings.autostart")}
               checked={platformVal("autostart")}
@@ -111,7 +110,7 @@ export function SettingsScreen() {
                   onClick={() => void runAction(() => client.platformBatteryGuide())}
                 >
                   <BatteryCharging size={14} aria-hidden />
-                  {t("common.open")}
+                  {t("settings.batteryOpen")}
                 </button>
               </div>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{t("settings.batteryHelp")}</p>
