@@ -9,6 +9,8 @@ import type {
   EngineEvent,
   EngineState,
   KeepAlive,
+  KeyCheck,
+  KeyFile,
   LogEntry,
   LogLevel,
   LogsPage,
@@ -231,6 +233,18 @@ export function parsePlatformInfo(v: unknown): PlatformInfo {
     features: asArr(r.features, "platformInfo.features").map((f) => asStr(f, "platformInfo.features[]")),
     settings: asRecOpt(r, "settings"),
   };
+}
+
+// A cancelled picker is a null result.
+export function parseKeyFile(v: unknown): KeyFile | null {
+  if (v === undefined || v === null) return null;
+  const r = asRec(v, "keyFile");
+  return { path: asStr(r.path, "keyFile.path"), content: asStr(r.content, "keyFile.content") };
+}
+
+export function parseKeyCheck(v: unknown): KeyCheck {
+  const r = asRec(v, "keyCheck");
+  return { type: asStr(r.type, "keyCheck.type") };
 }
 
 // Events arrive as {type, data}; config events carry null data.

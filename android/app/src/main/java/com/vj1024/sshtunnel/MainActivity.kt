@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -19,6 +20,8 @@ import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 /**
  * Hosts the shared web UI in a WebView. The UI talks to the engine through
@@ -123,6 +126,14 @@ class MainActivity : Activity() {
         runOnUiThread { if (pageAlive) web.evaluateJavascript(script, null) }
     }
 
+    /** Answers a UI call: payload is JSON on success, the error text otherwise. */
+    private fun answer(callbackId: String, ok: Boolean, payload: String) {
+        postToPage(
+            "window.__sshTunnel&&window.__sshTunnel.onResult(" +
+                "${JSONObject.quote(callbackId)},$ok,${JSONObject.quote(payload)})",
+        )
+    }
+
     private val onEvent = { json: String ->
         postToPage("window.__sshTunnel&&window.__sshTunnel.onEvent(${JSONObject.quote(json)})")
     }
@@ -131,14 +142,75 @@ class MainActivity : Activity() {
     private inner class Bridge {
         @JavascriptInterface
         fun call(method: String, paramsJson: String, callbackId: String) {
+            if (method == "platform.importPrivateKey") {
+                // The picker needs this activity; onActivityResult answers the call.
+                runOnUiThread { pickKeyFile(callbackId) }
+                return
+            }
             val reply = runCatching { Core.call(method, paramsJson) }
-            val payload = reply.getOrElse { e -> e.message ?: e.toString() }
-            postToPage(
-                "window.__sshTunnel&&window.__sshTunnel.onResult(" +
-                    "${JSONObject.quote(callbackId)},${reply.isSuccess},${JSONObject.quote(payload)})",
-            )
+            answer(callbackId, reply.isSuccess, reply.getOrElse { e -> e.message ?: e.toString() })
         }
     }
+
+    // The UI call waiting for the system file picker, if any.
+    private var keyPickCallback: String? = null
+
+    /** Lets the user choose a private key anywhere the system file picker
+     *  reaches. Its text goes to the UI call, not a reference to the file. */
+    private fun pickKeyFile(callbackId: String) {
+        keyPickCallback = callbackId
+        try {
+            startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),
+                REQUEST_PICK_KEY,
+            )
+        } catch (e: Exception) {
+            keyPickCallback = null
+            answer(callbackId, false, e.message ?: e.toString())
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_PICK_KEY) return
+        val callbackId = keyPickCallback ?: return
+        keyPickCallback = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            answer(callbackId, true, "null") // the user backed out
+            return
+        }
+        try {
+            val content = contentResolver.openInputStream(uri)?.use { input -> readKeyText(input) }
+                ?: throw IllegalStateException(getString(R.string.key_unreadable))
+            answer(callbackId, true, JSONObject().put("path", displayName(uri)).put("content", content).toString())
+        } catch (e: Exception) {
+            answer(callbackId, false, e.message ?: e.toString())
+        }
+    }
+
+    /** Reads at most as much as a private key can plausibly take. */
+    private fun readKeyText(input: InputStream): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            out.write(buffer, 0, n)
+            if (out.size() > MAX_KEY_BYTES) throw IllegalStateException(getString(R.string.key_too_large))
+        }
+        return out.toString("UTF-8")
+    }
+
+    private fun displayName(uri: Uri): String =
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: (uri.lastPathSegment ?: "key")
+        } catch (_: Exception) {
+            uri.lastPathSegment ?: "key"
+        }
 
     private fun openInBrowser(url: String) {
         try {
@@ -159,5 +231,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val ASSETS_HOST = WebViewAssetLoader.DEFAULT_DOMAIN
+        const val REQUEST_PICK_KEY = 1
+        const val MAX_KEY_BYTES = 256 * 1024
     }
 }

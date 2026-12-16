@@ -4,13 +4,15 @@
 import { getTransport } from "./transport";
 import {
   parseConfig,
+  parseKeyCheck,
+  parseKeyFile,
   parseLogsPage,
   parsePlatformInfo,
   parseServer,
   parseSettings,
   parseState,
 } from "./validate";
-import type { Config, LogsPage, PlatformInfo, Server, Settings } from "./types";
+import type { Config, KeyCheck, KeyFile, LogsPage, PlatformInfo, Server, Settings } from "./types";
 
 export interface LogsParams { afterSeq?: number; limit?: number }
 
@@ -53,5 +55,12 @@ export const client = {
   },
   platformBatteryGuide(): Promise<void> {
     return getTransport().then((t) => t.call("platform.batteryGuide")).then(() => undefined);
+  },
+  /** Null when the user cancelled the file picker. */
+  platformImportPrivateKey(): Promise<KeyFile | null> {
+    return getTransport().then((t) => t.call("platform.importPrivateKey").then(parseKeyFile));
+  },
+  keyCheck(privateKey: string, keyPassphrase: string): Promise<KeyCheck> {
+    return getTransport().then((t) => t.call("key.check", { privateKey, keyPassphrase }).then(parseKeyCheck));
   },
 };

@@ -72,7 +72,7 @@ object Core {
                 .put("id", "android")
                 .put("name", app.getString(R.string.app_name))
                 .put("version", versionName())
-                .put("features", JSONArray(listOf("autostart", "wakeLock", "battery", "openUrl")))
+                .put("features", JSONArray(listOf("autostart", "wakeLock", "battery", "openUrl", "importKey")))
                 .put("settings", platformSettings())
                 .toString()
 

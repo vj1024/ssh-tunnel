@@ -8,4 +8,6 @@
     <string name="notification_offline">No server is online</string>
     <string name="engine_not_ready">The engine is not ready yet</string>
     <string name="log_config_discarded">The saved configuration could not be decrypted (device reset or lost key); started empty. The old file is kept as config.bin.unreadable</string>
+    <string name="key_unreadable">The selected file could not be opened</string>
+    <string name="key_too_large">The selected file is too large to be a private key</string>
 </resources>

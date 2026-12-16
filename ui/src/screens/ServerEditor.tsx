@@ -3,13 +3,14 @@
 // engine, which assigns IDs and clears stale host keys.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ChevronDown, Eye, EyeOff, Plus, X } from "lucide-react";
+import { ChevronDown, Eye, EyeOff, FolderOpen, Plus, X } from "lucide-react";
 import { client } from "../api/client";
-import { t } from "../i18n";
-import { runAction } from "../store";
+import { ApiError } from "../api/errors";
+import type { AuthType, KeyFile, Server, Tunnel, TunnelType } from "../api/types";
 import { Modal } from "../components/Modal";
 import { Switch } from "../components/ui";
-import type { AuthType, Server, Tunnel, TunnelType } from "../api/types";
+import { t } from "../i18n";
+import { notifyError, runAction, useApp } from "../store";
 
 export interface EditorRequest {
   server: Server | null;
@@ -26,6 +27,11 @@ interface TunnelDraft {
   destHost: string;
   destPort: string;
   enabled: boolean;
+}
+
+interface KeyNote {
+  tone: "ok" | "warn" | "error";
+  text: string;
 }
 
 interface Draft {
@@ -112,6 +118,32 @@ function numOf(s: string): number {
   return v === "" ? 0 : Number(v);
 }
 
+// Where the shell has no file picker of its own (a plain browser), an input
+// does the job. Browsers hand out no path, so the name stands in for it.
+function pickLocalFile(): Promise<KeyFile | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    let done = false;
+    const finish = (file: KeyFile | null) => {
+      if (done) return;
+      done = true;
+      window.removeEventListener("focus", refocused);
+      resolve(file);
+    };
+    // Older browsers do not fire "cancel" when the dialog is dismissed.
+    const refocused = () => setTimeout(() => finish(null), 1000);
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (!file) return finish(null);
+      file.text().then((content) => finish({ path: file.name, content }), () => finish(null));
+    });
+    input.addEventListener("cancel", () => finish(null));
+    window.addEventListener("focus", refocused);
+    input.click();
+  });
+}
+
 export function ServerEditor({ request, onClose }: { request: EditorRequest; onClose: () => void }) {
   const existing = request.server;
   const [draft, setDraft] = useState<Draft>(() =>
@@ -121,6 +153,12 @@ export function ServerEditor({ request, onClose }: { request: EditorRequest; onC
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  // Where the key on screen came from, and what key.check last said about it.
+  const [keySource, setKeySource] = useState<string | null>(null);
+  const [keyNote, setKeyNote] = useState<KeyNote | null>(null);
+  const { platform } = useApp();
+  const nativePicker = platform?.features.includes("importKey") ?? false;
   const tunnelsRef = useRef<HTMLDivElement>(null);
   const newPortRef = useRef<HTMLInputElement>(null);
 
@@ -140,8 +178,57 @@ export function ServerEditor({ request, onClose }: { request: EditorRequest; onC
 
   const setAuthType = (authType: AuthType) => patch({ authType });
 
+  // Asks the engine about the key as typed and shows its verdict under the
+  // textarea. Resolves false when the key cannot be used yet; anything but a
+  // verdict (the backend being unreachable, say) is thrown.
+  const judgeKey = async (privateKey: string, passphrase: string): Promise<boolean> => {
+    try {
+      const { type } = await client.keyCheck(privateKey, passphrase);
+      setKeyNote({ tone: "ok", text: t("editor.keyOk", { type }) });
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "key_needs_passphrase") {
+        setKeyNote({ tone: "warn", text: e.message });
+        return false;
+      }
+      if (e instanceof ApiError && e.code === "invalid_key") {
+        setKeyNote({ tone: "error", text: e.message });
+        return false;
+      }
+      throw e;
+    }
+  };
+  const rejudgeOnBlur = () => {
+    if (draft.privateKey.trim()) void judgeKey(draft.privateKey, draft.keyPassphrase).catch(() => {});
+  };
+
+  // Imports the file's text, not a reference to it: the key then lives in the
+  // encrypted configuration and works the same on every platform.
+  const importKey = async () => {
+    setImporting(true);
+    try {
+      const picked = nativePicker ? await client.platformImportPrivateKey() : await pickLocalFile();
+      if (!picked) return; // cancelled
+      patch({ privateKey: picked.content, authType: "key" });
+      setKeySource(picked.path);
+      await judgeKey(picked.content, draft.keyPassphrase);
+    } catch (e) {
+      notifyError(e);
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const save = async () => {
     setError(null);
+    if (draft.authType === "key") {
+      try {
+        if (!(await judgeKey(draft.privateKey, draft.keyPassphrase))) return; // the reason is under the key
+      } catch (e) {
+        notifyError(e);
+        return;
+      }
+    }
     for (const [i, tn] of draft.tunnels.entries()) {
       for (const field of [tn.listenPort, tn.destPort]) {
         const v = field.trim();
@@ -270,15 +357,49 @@ export function ServerEditor({ request, onClose }: { request: EditorRequest; onC
             </Field>
           ) : (
             <>
-              <Field label={t("editor.privateKey")}>
-                <textarea
-                  className="input min-h-32 font-mono text-xs"
-                  value={draft.privateKey}
-                  placeholder={t("editor.privateKeyPh")}
-                  spellCheck={false}
-                  onChange={(e) => patch({ privateKey: e.target.value })}
-                />
-              </Field>
+              <div className="mb-1.5 flex items-end justify-between gap-2">
+                <span className="label mb-0">{t("editor.privateKey")}</span>
+                <button
+                  type="button"
+                  className="btn btn-ghost h-7 shrink-0 px-2 text-xs text-sky-600 dark:text-sky-400"
+                  onClick={() => void importKey()}
+                  disabled={importing}
+                >
+                  <FolderOpen size={14} aria-hidden />
+                  {importing ? t("editor.importing") : t("editor.importKey")}
+                </button>
+              </div>
+              <textarea
+                className="input min-h-32 font-mono text-xs"
+                aria-label={t("editor.privateKey")}
+                value={draft.privateKey}
+                placeholder={t("editor.privateKeyPh")}
+                spellCheck={false}
+                onChange={(e) => {
+                  patch({ privateKey: e.target.value });
+                  setKeySource(null);
+                  setKeyNote(null);
+                }}
+                onBlur={rejudgeOnBlur}
+              />
+              {keySource && (
+                <p className="mt-1 truncate text-xs text-zinc-500 dark:text-zinc-400" title={keySource}>
+                  {t("editor.keyImportedFrom", { path: keySource })}
+                </p>
+              )}
+              {keyNote && (
+                <p
+                  className={`mt-1 text-xs ${
+                    keyNote.tone === "ok"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : keyNote.tone === "warn"
+                        ? "text-amber-700 dark:text-amber-400"
+                        : "text-red-600 dark:text-red-400"
+                  }`}
+                >
+                  {keyNote.text}
+                </p>
+              )}
               <Field label={`${t("editor.keyPassphrase")} (${t("editor.optionalPh")})`}>
                 <input
                   className="input"
@@ -286,6 +407,7 @@ export function ServerEditor({ request, onClose }: { request: EditorRequest; onC
                   value={draft.keyPassphrase}
                   autoComplete="new-password"
                   onChange={(e) => patch({ keyPassphrase: e.target.value })}
+                  onBlur={rejudgeOnBlur}
                 />
               </Field>
             </>

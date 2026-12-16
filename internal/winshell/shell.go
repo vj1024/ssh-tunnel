@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +79,11 @@ func Run(eng *engine.Engine, ui fs.FS, opts Options) error {
 		// DevTools protocol. Never set in a normal install.
 		windowsOptions.AdditionalBrowserArgs = []string{"--remote-debugging-port=" + port}
 	}
+	if id := os.Getenv("SSH_TUNNEL_INSTANCE_ID"); id != "" {
+		// A test instance with its own lock needs its own WebView2 profile
+		// too: processes that share one must use the same browser arguments.
+		windowsOptions.WebviewUserDataPath = filepath.Join(os.TempDir(), "ssh-tunnel-webview-"+id)
+	}
 	app := application.New(application.Options{
 		Name:        appName,
 		Description: "把服务器上只监听本机的端口，通过加密的 SSH 连接映射到本地",
@@ -87,7 +93,7 @@ func Run(eng *engine.Engine, ui fs.FS, opts Options) error {
 		// Launching again just brings the window back; a second instance
 		// would fight over the same local ports.
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID:               singleInstanceID,
+			UniqueID:               instanceID(),
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { sh.showWindow() },
 		},
 	})
@@ -130,6 +136,16 @@ func Run(eng *engine.Engine, ui fs.FS, opts Options) error {
 	return app.Run()
 }
 
+// instanceID identifies the installation to the single-instance lock.
+// SSH_TUNNEL_INSTANCE_ID gives a test run a lock of its own, so that it can
+// run next to a copy the user has open without disturbing it.
+func instanceID() string {
+	if id := os.Getenv("SSH_TUNNEL_INSTANCE_ID"); id != "" {
+		return id
+	}
+	return singleInstanceID
+}
+
 // handler answers the platform.* methods for the Windows shell.
 type handler struct{ sh *Shell }
 
@@ -138,7 +154,7 @@ func (h handler) Info(context.Context) platform.Info {
 		ID:       "windows",
 		Name:     appName,
 		Version:  h.sh.opts.Version,
-		Features: []string{platform.FeatureTray, platform.FeatureAutostart, platform.FeatureOpenURL},
+		Features: []string{platform.FeatureTray, platform.FeatureAutostart, platform.FeatureOpenURL, platform.FeatureImportKey},
 		Settings: h.sh.platformSettings(),
 	}
 }
@@ -153,11 +169,33 @@ func (h handler) Call(_ context.Context, method string, params json.RawMessage) 
 			return nil, &engine.APIError{Code: "invalid", Message: "只允许打开 http/https 链接"}
 		}
 		return nil, h.sh.app.Browser.OpenURL(p.URL)
+	case "platform.importPrivateKey":
+		return h.sh.importPrivateKey()
 	case "platform.quit":
 		h.sh.quit()
 		return nil, nil
 	}
 	return nil, &engine.APIError{Code: "unsupported", Message: "当前运行环境不支持: " + method}
+}
+
+// importPrivateKey lets the user pick a private key file and returns its
+// text. The dialog opens in the user's .ssh directory when there is one, and
+// in the home directory otherwise; a cancelled dialog yields nil.
+func (s *Shell) importPrivateKey() (any, error) {
+	home, _ := os.UserHomeDir()
+	path, err := s.app.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
+		CanChooseFiles:  true,
+		ShowHiddenFiles: true,
+		Title:           "选择私钥文件",
+		Directory:       platform.KeyDirectory(home),
+	}).AttachToWindow(s.win).PromptForSingleSelection()
+	if err != nil {
+		return nil, &engine.APIError{Code: "io", Message: "无法打开文件对话框：" + err.Error()}
+	}
+	if path == "" {
+		return nil, nil
+	}
+	return platform.ReadKeyFile(path)
 }
 
 // platformSettings returns the shell settings stored in the configuration

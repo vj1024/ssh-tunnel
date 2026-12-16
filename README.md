@@ -15,6 +15,7 @@
 - **多服务器、多隧道**：每台服务器一条 SSH 会话，被它的所有隧道共用；支持本地端口转发（等同 `ssh -L`）和 SOCKS5（无认证，仅 CONNECT）。
 - **自动重连**：网络错误按 1 秒起、翻倍到 60 秒的上限重试（带随机抖动），会话稳定 2 分钟后重置；网络切换（换 Wi-Fi、断网再连）立即触发重连。重连期间本地监听端口保持不变，新的本地连接最多等 3 秒让会话恢复。
 - **保活**：每隔一段时间发送 OpenSSH 风格的保活请求（`keepalive@openssh.com`），默认 20 秒一次、5 秒超时、连续 3 次无响应就判定连接失效并重连。界面上显示往返延迟。
+- **密码或私钥登录**：私钥可以直接粘贴，也可以从本地文件导入——Windows 弹出系统的文件对话框并默认定位到用户目录的 `.ssh`（没有这个目录时就定位到用户目录），Android 用系统文件选择器，浏览器里用普通的文件选择框。私钥的内容会读进来保存在配置里，之后不再依赖那个文件。填错的私钥当场指出来（填成了公钥、PuTTY 的 `.ppk`、口令不对……），带口令的私钥会提示填写口令，有效之前不能保存。
 - **主机指纹固定**：第一次连接时显示服务器的 `SHA256:` 指纹，确认后才发送密码或私钥；之后指纹变化会告警并停止连接，直到你确认更新。
 - **凭据加密保存**：Windows 用 DPAPI，Android 用 Keystore（AES-GCM）。
 - **默认只监听 127.0.0.1**：映射出来的端口只在本机可达，不会变成新的公网入口。
@@ -120,6 +121,7 @@ scripts/build-android.sh
 go test ./...                              # 全部测试
 go test -race -count=1 ./engine/           # 引擎 + 竞态检测
 go run ./cmd/testsshd                      # 测试 SSH 服务器：127.0.0.1:2222，用户 test / 密码 test
+                                           # 加 -keys authorized_keys 则也接受里面的公钥
                                            # 它有一个只有自己能访问的演示页：127.0.0.1:3000
 (cd ui && npm install && npm run dev)      # 界面开发服务器，/api 代理到 127.0.0.1:7390
 node scripts/e2e-windows.mjs               # 驱动真实的 Windows 窗口走完整流程
@@ -127,7 +129,7 @@ node scripts/e2e-windows.mjs --autostart   # 另外开关一次开机自启（�
 (cd android && ./gradlew :app:lintRelease) # Android Lint，报告在 android/app/build/reports/
 ```
 
-`scripts/e2e-windows.mjs` 会自己启动测试 SSH 服务器和 `bin/ssh-tunnel.exe`（空配置、临时数据目录），通过 WebView2 的 DevTools 端口操作界面：添加服务器、确认指纹、通过隧道访问、开关隧道、输错密码再改对、服务器换了指纹被拒绝、删除服务器。失败时把窗口截图存到 `bin/e2e-failed.png`，并打印窗口文字和引擎状态。
+`scripts/e2e-windows.mjs` 会自己启动测试 SSH 服务器和 `bin/ssh-tunnel.exe`（空配置、临时数据目录），通过 WebView2 的 DevTools 端口操作界面：添加服务器、确认指纹、通过隧道访问、开关隧道、输错密码再改对、从文件对话框导入私钥并用它登录（用 `ssh-keygen` 现生成一对测试密钥）、服务器换了指纹被拒绝、删除服务器。文件对话框由 `scripts/e2e-dialog.ps1` 在后台操作，不需要切到前台。失败时把窗口截图存到 `bin/e2e-failed.png`，并打印窗口文字和引擎状态。
 
 想自己看真实窗口里的情况：
 
@@ -135,6 +137,8 @@ node scripts/e2e-windows.mjs --autostart   # 另外开关一次开机自启（�
 SSH_TUNNEL_DEBUG_PORT=9333 bin/ssh-tunnel.exe -data /tmp/some-dir
 node scripts/webview-check.mjs --eval "document.title" --screenshot shot.png
 ```
+
+测试脚本启动的这个实例要和你平时开的那个并存，所以给它设了 `SSH_TUNNEL_INSTANCE_ID`：它让这一次运行有自己的单实例锁和自己的 WebView2 数据目录（`%TEMP%\ssh-tunnel-webview-<ID>`）。不设的话，第二个实例只会把已经在跑的那个窗口调到前面，然后自己退出。
 
 ### 引擎 API
 
@@ -152,9 +156,11 @@ node scripts/webview-check.mjs --eval "document.title" --screenshot shot.png
 | `state.get` | | 每台服务器、每条隧道的实时状态 |
 | `logs.get` | `{afterSeq?, limit?}` | 读取日志 |
 | `logs.clear` | | 清空日志 |
+| `key.check` | `{privateKey, keyPassphrase?}` | 检查一个私钥能不能用，返回 `{type}`（如 `ssh-ed25519`）；不能用时返回 `key_needs_passphrase`（需要口令）或 `invalid_key`（原因在 `message` 里） |
 | `platform.get` | | 当前平台的信息、能力和设置 |
 | `platform.openUrl` | `{url}` | 用系统浏览器打开 http/https 链接 |
 | `platform.batteryGuide` | | Android：引导关闭电池优化 |
+| `platform.importPrivateKey` | | Windows / Android：弹出系统的文件对话框选一个私钥文件，返回 `{path, content}`，取消时返回 `null`。平台支持时 `platform.get` 的能力里有 `importKey`，没有的平台（无界面服务端）由界面自己显示文件选择框 |
 | `platform.quit` | | Windows：退出程序 |
 
 连接错误分为几类，决定了引擎怎么处理：`network`（自动重试）、`auth` / `config` / `hostkey_mismatch`（停下来等人处理）、`hostkey`（等待确认指纹）。

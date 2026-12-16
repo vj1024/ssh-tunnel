@@ -8,4 +8,6 @@
     <string name="notification_offline">没有在线的服务器</string>
     <string name="engine_not_ready">引擎尚未就绪</string>
     <string name="log_config_discarded">之前保存的配置无法解密（设备重置或密钥失效），已从空配置启动；原文件保留为 config.bin.unreadable</string>
+    <string name="key_unreadable">无法打开所选文件</string>
+    <string name="key_too_large">所选文件太大，不是私钥文件</string>
 </resources>

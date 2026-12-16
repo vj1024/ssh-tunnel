@@ -15,6 +15,7 @@ import (
 //	server.retry      {id}                    (re)connect now
 //	tunnel.setEnabled {id, enabled}
 //	hostkey.confirm   {serverId, fingerprint}  pin the host key shown to the user
+//	key.check         {privateKey, keyPassphrase?} → {type}  or key_needs_passphrase / invalid_key
 //	settings.save     {settings}              → Settings
 //	state.get         → State
 //	logs.get          {afterSeq?, limit?}     → LogsPage
@@ -65,6 +66,19 @@ func (e *Engine) Call(ctx context.Context, method string, params json.RawMessage
 			return nil, invalidf("参数错误: %v", err)
 		}
 		return nil, e.confirmHostKey(p.ServerID, p.Fingerprint)
+	case "key.check":
+		var p struct {
+			PrivateKey    string `json:"privateKey"`
+			KeyPassphrase string `json:"keyPassphrase"`
+		}
+		if err := decodeParams(params, &p); err != nil {
+			return nil, invalidf("参数错误: %v", err)
+		}
+		if keyType, kerr := CheckKey(p.PrivateKey, p.KeyPassphrase); kerr != nil {
+			return nil, kerr
+		} else {
+			return map[string]any{"type": keyType}, nil
+		}
 	case "settings.save":
 		var p struct {
 			Settings Settings `json:"settings"`

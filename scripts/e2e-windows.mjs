@@ -2,19 +2,21 @@
 // End-to-end check of the Windows app. Starts the test SSH server and the real
 // tray app with an empty configuration, then drives the window through the
 // Chrome DevTools Protocol: add a server, confirm the host key, send traffic
-// through the tunnel, toggle it, break and fix the password, survive a server
+// through the tunnel, toggle it, break and fix the password, import a private
+// key through the native file dialog and connect with it, survive a server
 // restart with a changed host key, delete the server.
 //
 //   node scripts/e2e-windows.mjs [--autostart]       after scripts/build-windows.sh
 //
-// Needs a desktop session (WebView2) and Go (to build the test server).
+// Needs a desktop session (WebView2), Go and ssh-keygen. The app runs with a
+// single-instance lock of its own, so a copy the user has open is left alone.
 // --autostart also toggles the app's own HKCU Run entry on and off.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -24,9 +26,8 @@ if (!existsSync(appExe)) {
   console.error("bin/ssh-tunnel.exe is missing: run scripts/build-windows.sh first");
   process.exit(1);
 }
-if (!existsSync(sshdExe)) {
-  execFileSync("go", ["build", "-o", sshdExe, "./cmd/testsshd"], { cwd: root, stdio: "inherit" });
-}
+// Built every time: Go caches it, and an older binary would not know -keys.
+execFileSync("go", ["build", "-o", sshdExe, "./cmd/testsshd"], { cwd: root, stdio: "inherit" });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () =>
@@ -40,7 +41,19 @@ const freePort = () =>
   });
 
 const dataDir = mkdtempSync(join(tmpdir(), "ssh-tunnel-e2e-"));
+const instanceID = basename(dataDir);
 const children = new Set();
+
+// A key pair for the import step, inside the throw-away data directory.
+const keyFile = join(dataDir, "id_e2e");
+const pubFile = `${keyFile}.pub`;
+try {
+  execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "e2e", "-f", keyFile], { stdio: "ignore" });
+} catch (e) {
+  rmSync(dataDir, { recursive: true, force: true });
+  console.error(`cannot generate a test key with ssh-keygen: ${String(e.message).split("\n")[0]}`);
+  process.exit(1);
+}
 
 function start(exe, args, env = {}) {
   const child = spawn(exe, args, { cwd: root, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
@@ -53,7 +66,11 @@ function start(exe, args, env = {}) {
 }
 
 async function startSshd(sshPort, httpPort) {
-  const child = start(sshdExe, ["-ssh", `127.0.0.1:${sshPort}`, "-http", `127.0.0.1:${httpPort}`]);
+  const child = start(sshdExe, [
+    "-ssh", `127.0.0.1:${sshPort}`,
+    "-http", `127.0.0.1:${httpPort}`,
+    "-keys", pubFile,
+  ]);
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     const m = /主机指纹 (SHA256:\S+)/.exec(child.output);
@@ -103,6 +120,17 @@ const runEntry = () => {
   const r = spawnSync("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", AUTOSTART_ID], { encoding: "utf8" });
   return r.status === 0 ? r.stdout : "";
 };
+// Drives the app's native "open file" dialog (scripts/e2e-dialog.ps1) and
+// returns what the driver reports, e.g. CHOSEN or CANCELLED.
+function dialog(...args) {
+  const r = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts", "e2e-dialog.ps1"), "-Match", dataDir, ...args],
+    { encoding: "utf8" },
+  );
+  return r.stdout?.trim() || r.stderr?.trim() || "(the dialog driver printed nothing)";
+}
+const samePath = (a, b) => a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase();
 
 const [sshPort, httpPort, tunnelPort, cdpPort] = await Promise.all([freePort(), freePort(), freePort(), freePort()]);
 const tunnelURL = `http://127.0.0.1:${tunnelPort}/`;
@@ -130,12 +158,12 @@ async function eventually(probe, what, timeout = 8000) {
 }
 
 try {
-  app = start(appExe, ["-data", dataDir], { SSH_TUNNEL_DEBUG_PORT: String(cdpPort) });
+  app = start(appExe, ["-data", dataDir], { SSH_TUNNEL_DEBUG_PORT: String(cdpPort), SSH_TUNNEL_INSTANCE_ID: instanceID });
 
   // Wait for the window, then attach to its DevTools endpoint.
   let page = null;
   for (let i = 0; i < 200 && !page; i++) {
-    if (app.exitCode !== null) throw new Error(`the app exited at once (code ${app.exitCode}); is another copy running?\n${app.output}`);
+    if (app.exitCode !== null) throw new Error(`the app exited at once (code ${app.exitCode})\n${app.output}`);
     try {
       const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
       page = targets.find((t) => t.type === "page");
@@ -271,7 +299,49 @@ try {
   await waitFor("!document.querySelector('[role=\"dialog\"]') && __t.text().includes('已连接')", "the reconnect");
   check("fixing the password reconnects without a new host key prompt", !(await evaluate("__t.text().includes('首次连接')")));
 
-  console.log("6. the server comes back with another host key");
+  console.log("6. import a private key");
+  await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
+  await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
+  await evaluate("__t.button('编辑', '[role=\"menu\"]').click(), true");
+  await waitFor("!!document.querySelector('[role=\"dialog\"]')", "the server editor");
+  await evaluate("document.querySelectorAll('input[name=\"authType\"]')[1].click(), true"); // 私钥
+  await waitFor("__t.button('从文件导入') !== undefined", "the key fields");
+  await evaluate("__t.button('从文件导入').click(), true");
+
+  // The dialog starts in ~/.ssh, or in the home directory when there is none.
+  const home = homedir();
+  const sshDir = join(home, ".ssh");
+  const startDir = statSync(sshDir, { throwIfNoEntry: false })?.isDirectory() ? sshDir : home;
+  check(`the file dialog starts in ${startDir}`, samePath(dialog("-List"), startDir));
+
+  check("choosing the .pub file", dialog("-Choose", "-Path", pubFile) === "CHOSEN");
+  await waitFor("__t.text().includes('这是公钥，不是私钥')", "the verdict on a public key");
+  await evaluate("__t.button('保存').click(), true");
+  await sleep(600);
+  check("a public key is refused and the editor stays open", await evaluate("!!document.querySelector('[role=\"dialog\"]')"));
+
+  const keyOnScreen = "document.querySelector('textarea[aria-label=\"私钥内容\"]').value";
+  const before = await evaluate(keyOnScreen);
+  await evaluate("__t.button('从文件导入').click(), true");
+  check("cancelling the file dialog", dialog("-Cancel") === "CANCELLED");
+  await waitFor("__t.button('从文件导入') !== undefined", "the import button after cancelling");
+  check("cancelling leaves the key on screen unchanged", (await evaluate(keyOnScreen)) === before);
+
+  await evaluate("__t.button('从文件导入').click(), true");
+  check("choosing the private key", dialog("-Choose", "-Path", keyFile) === "CHOSEN");
+  await waitFor("__t.text().includes('私钥有效（ssh-ed25519）')", "the verdict on the private key");
+  check("the file the key came from is named", await evaluate(`__t.text().includes(${JSON.stringify(`已从 ${keyFile} 导入`)})`));
+  await evaluate("__t.button('保存').click(), true");
+  await waitFor("!document.querySelector('[role=\"dialog\"]') && __t.text().includes('已连接')", "the connection made with the key");
+  const saved = (await evaluate(engineCall("config.get"))).servers[0];
+  check(
+    "the saved server authenticates with the imported key",
+    saved.authType === "key" && saved.privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"),
+  );
+  await eventually(throughTunnel, "traffic through the tunnel");
+  check("the tunnel works over the key-authenticated connection", true);
+
+  console.log("7. the server comes back with another host key");
   for (const child of children) if (child !== app) child.kill();
   await waitFor("__t.text().includes('重连中')", "the reconnecting state", 20000);
   check("losing the server leads to automatic retries", true);
@@ -285,7 +355,7 @@ try {
   await eventually(throughTunnel, "traffic through the tunnel");
   check("updating the key reconnects", true);
 
-  console.log("7. delete the server");
+  console.log("8. delete the server");
   await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
   await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
   await evaluate("__t.button('删除', '[role=\"menu\"]').click(), true");
@@ -296,7 +366,7 @@ try {
   check("the list refreshes and the tunnel stops", true);
 
   if (process.argv.includes("--autostart")) {
-    console.log("8. start with Windows (toggles the HKCU Run entry)");
+    console.log("9. start with Windows (toggles the HKCU Run entry)");
     if (runEntry() !== "") throw new Error("an autostart entry already exists; turn the setting off in the real app first");
     const settings = (await evaluate(engineCall("config.get"))).settings;
     const save = (autostart) =>
@@ -328,4 +398,6 @@ try {
   for (const child of children) child.kill();
   await sleep(500);
   rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  // The WebView2 profile that the instance ID gave this run (see winshell).
+  rmSync(join(tmpdir(), `ssh-tunnel-webview-${instanceID}`), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 }

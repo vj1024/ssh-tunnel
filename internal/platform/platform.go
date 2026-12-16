@@ -18,6 +18,9 @@ const (
 	FeatureOpenURL   = "openUrl"   // platform.openUrl is available
 	FeatureWakeLock  = "wakeLock"  // "stable mode" that holds a wake lock (Android)
 	FeatureBattery   = "battery"   // battery optimisation guidance (Android)
+	// FeatureImportKey: platform.importPrivateKey opens a native file picker.
+	// Without it the UI falls back to a plain file input.
+	FeatureImportKey = "importKey"
 )
 
 // Info describes the shell the UI is running in.

@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -119,23 +118,9 @@ func handshake(conn net.Conn, addr string, srv *Server) (*ssh.Client, dialResult
 func authMethods(srv *Server) ([]ssh.AuthMethod, *Error) {
 	switch srv.AuthType {
 	case AuthKey:
-		block := []byte(srv.PrivateKey)
-		var signer ssh.Signer
-		var err error
-		if srv.KeyPassphrase != "" {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase(block, []byte(srv.KeyPassphrase))
-			if errors.Is(err, x509.IncorrectPasswordError) {
-				return nil, &Error{Kind: ErrConfig, Msg: "私钥口令错误", Err: err}
-			}
-		} else {
-			signer, err = ssh.ParsePrivateKey(block)
-			var missing *ssh.PassphraseMissingError
-			if errors.As(err, &missing) {
-				return nil, &Error{Kind: ErrConfig, Msg: "私钥已加密，需要填写口令", Err: err}
-			}
-		}
-		if err != nil {
-			return nil, &Error{Kind: ErrConfig, Msg: "无法解析私钥：" + err.Error(), Err: err}
+		signer, kerr := parseKey([]byte(srv.PrivateKey), srv.KeyPassphrase)
+		if kerr != nil {
+			return nil, &Error{Kind: ErrConfig, Msg: kerr.Message, Err: kerr}
 		}
 		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 	default:

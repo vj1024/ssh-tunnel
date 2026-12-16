@@ -133,10 +133,14 @@ function androidTransport(): Transport {
       if (!bridge) return Promise.reject(new ApiError("unsupported", "Android 桥未就绪"));
       return new Promise<T>((resolve, reject) => {
         const id = `c${++bridgeSeq}`;
-        const timer = window.setTimeout(() => {
-          pending.delete(id);
-          reject(new ApiError("timeout", "请求超时"));
-        }, CALL_TIMEOUT_MS);
+        // The file picker stays open for as long as the user likes.
+        const timeoutMs = method === "platform.importPrivateKey" ? 0 : CALL_TIMEOUT_MS;
+        const timer = timeoutMs
+          ? window.setTimeout(() => {
+              pending.delete(id);
+              reject(new ApiError("timeout", "请求超时"));
+            }, timeoutMs)
+          : 0;
         pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
         bridge.call(method, JSON.stringify(params ?? {}), id);
       });

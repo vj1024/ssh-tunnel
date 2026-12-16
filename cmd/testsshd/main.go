@@ -1,13 +1,17 @@
 // Command testsshd starts a local SSH server for manual testing, with a
 // tiny web service behind it that only the server can reach.
 //
-//	go run ./cmd/testsshd
+// go run ./cmd/testsshd [-keys authorized_keys]
 //
-//	SSH   127.0.0.1:2222   user "test", password "test"
-//	HTTP  127.0.0.1:3000   http://127.0.0.1:3000  (forward it with 8080 → 127.0.0.1:3000)
+// SSH   127.0.0.1:2222   user "test", password "test"; with -keys also any
+//
+//	listed public key
+//
+// HTTP  127.0.0.1:3000   http://127.0.0.1:3000  (forward it with 8080 → 127.0.0.1:3000)
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -19,16 +23,27 @@ import (
 
 	"github.com/vj1024/ssh-tunnel/engine"
 	"github.com/vj1024/ssh-tunnel/internal/testsshd"
+	"golang.org/x/crypto/ssh"
 )
 
 func main() {
-	var sshAddr, httpAddr string
+	var sshAddr, httpAddr, keysFile string
 	flag.StringVar(&sshAddr, "ssh", "127.0.0.1:2222", "SSH listen address")
 	flag.StringVar(&httpAddr, "http", "127.0.0.1:3000", "address of the demo web service")
+	flag.StringVar(&keysFile, "keys", "", "authorized_keys `file`: public keys that may log in as test")
 	flag.Parse()
 	log.SetFlags(log.Ltime)
 
-	sshd, err := testsshd.Listen(sshAddr, testsshd.Options{User: "test", Password: "test"})
+	opts := testsshd.Options{User: "test", Password: "test"}
+	if keysFile != "" {
+		keys, err := loadPublicKeys(keysFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		opts.AuthorizedKeys = keys
+		fmt.Printf("     接受 %d 个公钥\n", len(keys))
+	}
+	sshd, err := testsshd.Listen(sshAddr, opts)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -50,4 +65,27 @@ func main() {
 	defer stop()
 	<-ctx.Done()
 	sshd.Close()
+}
+
+// loadPublicKeys reads an authorized_keys file: one public key per line.
+func loadPublicKeys(path string) ([]ssh.PublicKey, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var keys []ssh.PublicKey
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(scanner.Text())); err == nil {
+			keys = append(keys, key)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("%s holds no public key", path)
+	}
+	return keys, nil
 }

@@ -123,6 +123,17 @@ export interface PlatformInfo {
   settings: Record<string, unknown>;
 }
 
+// internal/platform/keyfile.go KeyFile: a private key file the user picked.
+export interface KeyFile {
+  path: string; // where it came from; a name when the platform only knows that
+  content: string;
+}
+
+// Result of key.check: the key parses and is of this type.
+export interface KeyCheck {
+  type: string;
+}
+
 // engine/errors.go APIError
 export interface APIErrorShape {
   code: string;
