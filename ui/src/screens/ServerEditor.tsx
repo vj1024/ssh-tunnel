@@ -551,7 +551,7 @@ function TunnelDraftRow({
         <input
           className="input flex-1"
           aria-label={t("editor.name")}
-          placeholder={t("editor.namePh")}
+          placeholder={t("editor.tunnelNamePh")}
           value={draft.name}
           onChange={(e) => onChange({ name: e.target.value })}
         />
@@ -569,7 +569,7 @@ function TunnelDraftRow({
         <input
           className="input font-mono text-xs"
           aria-label={t("editor.listenAddr")}
-          placeholder={t("editor.listenAddr")}
+          placeholder={t("editor.listenAddrPh")}
           value={draft.listenAddr}
           onChange={(e) => onChange({ listenAddr: e.target.value })}
         />
@@ -601,6 +601,9 @@ function TunnelDraftRow({
             />
           </>
         )}
+        <p className="col-span-2 text-xs leading-5 text-zinc-500 dark:text-zinc-400 sm:col-span-4">
+          {t("editor.listenAddrHint")}
+        </p>
       </div>
     </div>
   );

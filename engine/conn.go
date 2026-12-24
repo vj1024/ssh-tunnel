@@ -84,7 +84,10 @@ type ServerConn struct {
 	kick    chan struct{} // (re)connect now; reloads when connected and settings changed
 	probe   chan struct{} // run a keepalive check now
 	applied atomic.Value  // string: signature of the settings of the current session
-	runDone chan struct{}
+	// skipDelay is set when the user asked to retry now: the next session
+	// end reconnects at once instead of waiting out the backoff.
+	skipDelay atomic.Bool
+	runDone   chan struct{}
 }
 
 func newServerConn(eng *Engine, id string) *ServerConn {
@@ -175,6 +178,9 @@ func (c *ServerConn) run() {
 		delay := time.Duration(0)
 		if reason.kind == endReload {
 			c.eng.logf(LevelInfo, c.id, "", "配置已变更，重新连接")
+		} else if c.skipDelay.CompareAndSwap(true, false) {
+			// The user asked to retry now; do not make them wait out the backoff.
+			c.eng.logf(LevelWarn, c.id, "", "%s；立即重试", reason.msg)
 		} else {
 			delay = bo.failureDelay(upFor)
 			c.eng.logf(LevelWarn, c.id, "", "%s；%s 后重试", reason.msg, formatDelay(delay))
@@ -296,6 +302,45 @@ func (c *ServerConn) kickNow() {
 	case c.kick <- struct{}{}:
 	default:
 	}
+}
+
+// retryNow answers the user's "retry now". A live session is probed right
+// away, which doubles as a latency reading; a session that no longer works
+// is dropped and reconnected without waiting out the backoff. A session that
+// is not up gets the usual nudge. Probing runs here so the caller learns the
+// outcome before the call returns; the reconnect itself stays with the run
+// loop.
+func (c *ServerConn) retryNow() {
+	c.mu.Lock()
+	state, client := c.state, c.client
+	c.mu.Unlock()
+
+	if state != StateConnected || client == nil {
+		// Connecting, reconnecting, error, idle: nudge the loop. A backoff
+		// sleep ends early and dials at once; an error state waits for it.
+		c.kickNow()
+		return
+	}
+	ok, rtt, err := ping(client, c.probeTimeout())
+	if ok {
+		c.setRTT(rtt) // the session works; the fresh reading is the answer
+		return
+	}
+	// The session is gone: end it now and skip the backoff that would
+	// otherwise delay the reconnect.
+	c.eng.logf(LevelWarn, c.id, "", "探测无响应（%v），立即重连", err)
+	c.skipDelay.Store(true)
+	client.Close()
+}
+
+// probeTimeout is how long a retryNow probe waits for its reply.
+func (c *ServerConn) probeTimeout() time.Duration {
+	if srv, ok := c.eng.server(c.id); ok {
+		if t := srv.KeepAlive.timeout(); t > 0 {
+			return t
+		}
+	}
+	return 5 * time.Second
 }
 
 // networkChanged is called when the device's network changed: sessions that

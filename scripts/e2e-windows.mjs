@@ -188,10 +188,19 @@ try {
       pending.delete(msg.id);
     }
   };
-  const send = (method, params = {}) =>
-    new Promise((res) => {
+  // One request in flight per id; a lost reply fails the call instead of
+  // hanging the whole run.
+  const send = (method, params = {}, timeoutMs = 20000) =>
+    new Promise((res, rej) => {
       const id = ++nextID;
-      pending.set(id, res);
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        rej(new Error(`the window did not answer ${method} within ${timeoutMs / 1000}s`));
+      }, timeoutMs);
+      pending.set(id, (msg) => {
+        clearTimeout(timer);
+        res(msg);
+      });
       ws.send(JSON.stringify({ id, method, params }));
     });
   evaluate = async (expression) => {
@@ -249,6 +258,7 @@ try {
   fingerprint = await startSshd(sshPort, httpPort);
   await evaluate("__t.button('添加服务器').click(), true");
   await waitFor("!!document.querySelector('[role=\"dialog\"]')", "the server editor");
+  check("the tunnel row explains what the listen address does", await evaluate("__t.text().includes('监听地址决定谁能连这个端口')"));
   await evaluate(`(async () => {
     await __t.setVal(__t.field('名称'), '测试机');
     await __t.setVal(__t.field('主机'), '127.0.0.1');
@@ -288,7 +298,17 @@ try {
   await eventually(throughTunnel, "the local port to reopen");
   check("enabling it again reopens the port", true);
 
-  console.log("5. wrong password");
+  console.log("5. retry now on a live session");
+  await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
+  await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
+  await evaluate("__t.button('立即重试', '[role=\"menu\"]').click(), true");
+  await eventually(async () => !(await evaluate("__t.text().includes('正在检查')")), "the probe to finish");
+  check(
+    "the live session is kept and still shows its latency",
+    await evaluate("__t.text().includes('已连接') && /\\d+ ms/.test(__t.text())"),
+  );
+
+  console.log("6. wrong password");
   await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
   await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
   await evaluate("__t.button('编辑', '[role=\"menu\"]').click(), true");
@@ -309,7 +329,7 @@ try {
   await waitFor("!document.querySelector('[role=\"dialog\"]') && __t.text().includes('已连接')", "the reconnect");
   check("fixing the password reconnects without a new host key prompt", !(await evaluate("__t.text().includes('首次连接')")));
 
-  console.log("6. import a private key");
+  console.log("7. import a private key");
   await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
   await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
   await evaluate("__t.button('编辑', '[role=\"menu\"]').click(), true");
@@ -351,7 +371,7 @@ try {
   await eventually(throughTunnel, "traffic through the tunnel");
   check("the tunnel works over the key-authenticated connection", true);
 
-  console.log("7. the server comes back with another host key");
+  console.log("8. the server comes back with another host key");
   for (const child of children) if (child !== app) child.kill();
   await waitFor("__t.text().includes('重连中')", "the reconnecting state", 20000);
   check("losing the server leads to automatic retries", true);
@@ -365,7 +385,7 @@ try {
   await eventually(throughTunnel, "traffic through the tunnel");
   check("updating the key reconnects", true);
 
-  console.log("8. delete the server");
+  console.log("9. delete the server");
   await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
   await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
   await evaluate("__t.button('删除', '[role=\"menu\"]').click(), true");
@@ -376,7 +396,7 @@ try {
   check("the list refreshes and the tunnel stops", true);
 
   if (process.argv.includes("--autostart")) {
-    console.log("9. start with Windows (toggles the HKCU Run entry)");
+    console.log("10. start with Windows (toggles the HKCU Run entry)");
     if (runEntry() !== "") throw new Error("an autostart entry already exists; turn the setting off in the real app first");
     const settings = (await evaluate(engineCall("config.get"))).settings;
     const save = (autostart) =>

@@ -7,6 +7,7 @@ import {
   Copy,
   Check,
   Globe,
+  Loader2,
   Plus,
   Radio,
 } from "lucide-react";
@@ -133,6 +134,17 @@ function ServerHeader({
   const st = status?.state ?? "idle";
   const { tone, pulse } = stateTone(st);
   const rtt = status?.rttMs ?? 0;
+  // "Retry now" probes a live session on the engine side, which can take up
+  // to a keepalive timeout; show that the check is running.
+  const [checking, setChecking] = useState(false);
+  const retryNow = async () => {
+    setChecking(true);
+    try {
+      await runAction(() => client.serverRetry(server.id));
+    } finally {
+      setChecking(false);
+    }
+  };
   return (
     <div className="flex items-start gap-2.5 px-4 py-3">
       <span className="mt-1.5">
@@ -149,12 +161,18 @@ function ServerHeader({
         {st === "reconnecting" && status?.retryAt && <RetryCountdown retryAt={status.retryAt} attempt={status.attempt} />}
       </div>
       <div className="flex items-center gap-1">
+        {checking && (
+          <span className="chip">
+            <Loader2 size={12} className="animate-spin" aria-hidden />
+            {t("server.checking")}
+          </span>
+        )}
         {rtt > 0 && <span className="chip">{rtt} ms</span>}
         <DropdownMenu
           ariaLabel={t("server.more")}
           items={[
             { label: t("server.edit"), onSelect: onEdit },
-            { label: t("server.retryNow"), onSelect: () => void runAction(() => client.serverRetry(server.id)) },
+            { label: t("server.retryNow"), onSelect: () => void retryNow() },
             { label: t("server.delete"), danger: true, onSelect: onDelete },
           ]}
         />

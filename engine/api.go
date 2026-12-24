@@ -12,7 +12,7 @@ import (
 //	config.get        → Config
 //	server.save       {server}                → Server   (create or update)
 //	server.delete     {id}
-//	server.retry      {id}                    (re)connect now
+//	server.retry      {id}                    probe a live session now, else reconnect without waiting
 //	tunnel.setEnabled {id, enabled}
 //	hostkey.confirm   {serverId, fingerprint}  pin the host key shown to the user
 //	key.check         {privateKey, keyPassphrase?} → {type}  or key_needs_passphrase / invalid_key
@@ -176,7 +176,7 @@ func (e *Engine) retryServer(id string) error {
 	c := e.conns[id]
 	e.runMu.Unlock()
 	if c != nil {
-		c.kickNow()
+		c.retryNow()
 	} else {
 		e.reconcile()
 	}
