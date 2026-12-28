@@ -4,13 +4,16 @@
 // Chrome DevTools Protocol: add a server, confirm the host key, send traffic
 // through the tunnel, toggle it, break and fix the password, import a private
 // key through the native file dialog and connect with it, survive a server
-// restart with a changed host key, delete the server.
+// restart with a changed host key, restart the program itself, delete the
+// server and quit from the settings.
 //
 //   node scripts/e2e-windows.mjs [--autostart]       after scripts/build-windows.sh
 //
 // Needs a desktop session (WebView2), Go and ssh-keygen. The app runs with a
 // single-instance lock of its own, so a copy the user has open is left alone.
 // --autostart also toggles the app's own HKCU Run entry on and off.
+// The tray menu itself is not driven here: its popup cannot be closed from
+// another process.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -131,6 +134,14 @@ function dialog(...args) {
   return r.stdout?.trim() || r.stderr?.trim() || "(the dialog driver printed nothing)";
 }
 const samePath = (a, b) => a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase();
+// The instances of this run, by process id. After a restart the program is
+// no longer a child of this script, so its own command line has to find it.
+const instances = () =>
+  spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts", "e2e-pids.ps1"), "-Match", dataDir], { encoding: "utf8" })
+    .stdout.split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => /^\d+$/.test(s))
+    .map(Number);
 
 const [sshPort, httpPort, tunnelPort, cdpPort] = await Promise.all([freePort(), freePort(), freePort(), freePort()]);
 const tunnelURL = `http://127.0.0.1:${tunnelPort}/`;
@@ -160,70 +171,76 @@ async function eventually(probe, what, timeout = 8000) {
 try {
   app = start(appExe, ["-data", dataDir], { SSH_TUNNEL_DEBUG_PORT: String(cdpPort), SSH_TUNNEL_INSTANCE_ID: instanceID });
 
-  // Wait for the window, then attach to its DevTools endpoint.
-  let page = null;
-  for (let i = 0; i < 200 && !page; i++) {
-    if (app.exitCode !== null) throw new Error(`the app exited at once (code ${app.exitCode})\n${app.output}`);
-    try {
-      const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
-      page = targets.find((t) => t.type === "page");
-    } catch {
-      // DevTools endpoint not up yet
+  // Waits for the window's DevTools endpoint and connects to it. Called again
+  // after a restart: that is a new process on the same endpoint.
+  let send;
+  const attach = async () => {
+    let page = null;
+    for (let i = 0; i < 200 && !page; i++) {
+      if (app.exitCode !== null) throw new Error(`the app exited at once (code ${app.exitCode})\n${app.output}`);
+      try {
+        const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
+        page = targets.find((t) => t.type === "page");
+      } catch {
+        // DevTools endpoint not up yet
+      }
+      if (!page) await sleep(150);
     }
-    if (!page) await sleep(150);
-  }
-  if (!page) throw new Error("the window did not expose a DevTools page");
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((res, rej) => {
-    ws.onopen = res;
-    ws.onerror = () => rej(new Error("cannot connect to the DevTools endpoint"));
-  });
+    if (!page) throw new Error("the window did not expose a DevTools page");
+    ws?.close();
+    ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((res, rej) => {
+      ws.onopen = res;
+      ws.onerror = () => rej(new Error("cannot connect to the DevTools endpoint"));
+    });
 
-  let nextID = 0;
-  const pending = new Map();
-  ws.onmessage = (ev) => {
-    const msg = JSON.parse(ev.data);
-    if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id)(msg);
-      pending.delete(msg.id);
-    }
-  };
-  // One request in flight per id; a lost reply fails the call instead of
-  // hanging the whole run.
-  const send = (method, params = {}, timeoutMs = 20000) =>
-    new Promise((res, rej) => {
-      const id = ++nextID;
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        rej(new Error(`the window did not answer ${method} within ${timeoutMs / 1000}s`));
-      }, timeoutMs);
-      pending.set(id, (msg) => {
-        clearTimeout(timer);
-        res(msg);
+    let nextID = 0;
+    const pending = new Map();
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    };
+    // One request in flight per id; a lost reply fails the call instead of
+    // hanging the whole run.
+    send = (method, params = {}, timeoutMs = 20000) =>
+      new Promise((res, rej) => {
+        const id = ++nextID;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          rej(new Error(`the window did not answer ${method} within ${timeoutMs / 1000}s`));
+        }, timeoutMs);
+        pending.set(id, (msg) => {
+          clearTimeout(timer);
+          res(msg);
+        });
+        ws.send(JSON.stringify({ id, method, params }));
       });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  evaluate = async (expression) => {
-    const reply = await send("Runtime.evaluate", {
-      expression: `(() => {${HELPERS}\nreturn (${expression});\n})()`,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    const details = reply.result?.exceptionDetails;
-    if (details) throw new Error(details.exception?.description ?? details.text);
-    return reply.result?.result?.value;
+    evaluate = async (expression) => {
+      const reply = await send("Runtime.evaluate", {
+        expression: `(() => {${HELPERS}\nreturn (${expression});\n})()`,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      const details = reply.result?.exceptionDetails;
+      if (details) throw new Error(details.exception?.description ?? details.text);
+      return reply.result?.result?.value;
+    };
+    shot = async (file) => {
+      const reply = await send("Page.captureScreenshot", { format: "png" });
+      if (!reply.result?.data) return null;
+      writeFileSync(file, Buffer.from(reply.result.data, "base64"));
+      return file;
+    };
   };
+  await attach();
   const waitFor = (expression, what, timeout = 10000) =>
     eventually(async () => {
       if (app.exitCode !== null) throw new Error(`the app exited with code ${app.exitCode}\n${app.output}`);
       return evaluate(expression);
     }, what, timeout);
-  shot = async (file) => {
-    const reply = await send("Page.captureScreenshot", { format: "png" });
-    if (!reply.result?.data) return null;
-    writeFileSync(file, Buffer.from(reply.result.data, "base64"));
-    return file;
-  };
   const throughTunnel = async () => {
     try {
       return (await (await fetch(tunnelURL, { signal: AbortSignal.timeout(4000) })).text()).includes("隧道已打通");
@@ -257,6 +274,7 @@ try {
     "the settings offer the Windows options and nothing of Android's",
     await evaluate(`
       __t.text().includes('开机自启') && __t.text().includes('关闭窗口时最小化到托盘') &&
+      __t.text().includes('重启程序') && __t.text().includes('退出程序') &&
       __t.text().split('开机自启').length === 2 && !__t.text().includes('Android') && !__t.text().includes('稳定模式')`),
   );
   await evaluate("__t.button('隧道').click(), true");
@@ -445,7 +463,27 @@ try {
   check("updating the key reconnects", true);
   check("both are green again", (await dotClasses()).every((c) => c.includes("bg-emerald-500")));
 
-  console.log("10. delete the server");
+  console.log("10. restart the program");
+  const oldPid = app.pid;
+  await evaluate("__t.button('设置').click(), true");
+  await waitFor("__t.button('重启程序') !== undefined", "the restart button");
+  // The window goes away before it can answer the click.
+  await evaluate("__t.button('重启程序').click(), true").catch(() => {});
+  await eventually(() => app.exitCode !== null, "the old process to exit", 20000);
+  check("重启 ends the old process", true);
+  await eventually(async () => instances().some((pid) => pid !== oldPid), "the restarted program", 30000);
+  // The new process was started by the old one, not by this script.
+  app = { pid: instances().find((pid) => pid !== oldPid), exitCode: null, output: "(the restarted instance)" };
+  await attach();
+  await waitFor("__t.text().includes('已连接')", "the server after the restart", 20000);
+  check(
+    "it comes back by itself with the configuration it had",
+    await evaluate(`__t.text().includes('测试机') && document.querySelector('header').innerText.includes('v${version}')`),
+  );
+  await eventually(throughTunnel, "traffic through the tunnel after the restart");
+  check("the tunnel works again without touching anything", true);
+
+  console.log("11. delete the server");
   await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
   await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
   await evaluate("__t.button('删除', '[role=\"menu\"]').click(), true");
@@ -456,7 +494,7 @@ try {
   check("the list refreshes and the tunnel stops", true);
 
   if (process.argv.includes("--autostart")) {
-    console.log("11. start with Windows (toggles the HKCU Run entry)");
+    console.log("12. start with Windows (toggles the HKCU Run entry)");
     if (runEntry() !== "") throw new Error("an autostart entry already exists; turn the setting off in the real app first");
     const settings = (await evaluate(engineCall("config.get"))).settings;
     const save = (autostart) =>
@@ -470,6 +508,13 @@ try {
     const logs = await evaluate(engineCall("logs.get", { limit: 500 }));
     check("no autostart error was logged", !logs.entries.some((e) => e.message.includes("开机自启失败")));
   }
+
+  console.log("13. quit from the settings");
+  await evaluate("__t.button('设置').click(), true");
+  await waitFor("__t.button('退出程序') !== undefined", "the quit button");
+  await evaluate("__t.button('退出程序').click(), true").catch(() => {});
+  await eventually(async () => instances().length === 0, "the program to quit", 20000);
+  check("退出程序 ends the program", true);
 
   console.log("all checks passed");
 } catch (e) {
@@ -486,6 +531,14 @@ try {
 } finally {
   ws?.close();
   for (const child of children) child.kill();
+  // A restarted instance is nobody's child.
+  for (const pid of instances()) {
+    try {
+      process.kill(pid);
+    } catch {
+      // already gone
+    }
+  }
   await sleep(500);
   rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   // The WebView2 profile that the instance ID gave this run (see winshell).

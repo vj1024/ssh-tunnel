@@ -60,6 +60,13 @@ export const client = {
   platformImportPrivateKey(): Promise<KeyFile | null> {
     return getTransport().then((t) => t.call("platform.importPrivateKey").then(parseKeyFile));
   },
+  /** Neither call may get an answer: the window goes away with the program. */
+  platformRestart(): Promise<void> {
+    return getTransport().then((t) => t.call("platform.restart")).then(() => undefined);
+  },
+  platformQuit(): Promise<void> {
+    return getTransport().then((t) => t.call("platform.quit")).then(() => undefined);
+  },
   keyCheck(privateKey: string, keyPassphrase: string): Promise<KeyCheck> {
     return getTransport().then((t) => t.call("key.check", { privateKey, keyPassphrase }).then(parseKeyCheck));
   },

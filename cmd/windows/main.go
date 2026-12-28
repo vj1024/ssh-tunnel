@@ -21,12 +21,20 @@ var Version = "dev"
 
 func main() {
 	var (
-		data   string
-		hidden bool
+		data        string
+		hidden      bool
+		restartWait int
 	)
 	flag.StringVar(&data, "data", "", "data `directory` (default: %APPDATA%\\ssh-tunnel)")
 	flag.BoolVar(&hidden, "hidden", false, "start minimized to the tray")
+	flag.IntVar(&restartWait, "restart-wait", 0, "internal: wait for this process to exit, then start normally")
 	flag.Parse()
+
+	// Started by the 重启 action as: ssh-tunnel --restart-wait <pid> [arguments].
+	if restartWait != 0 {
+		winshell.RunRestartHelper(restartWait, winshell.AfterRestartFlag(os.Args[1:]))
+		return
+	}
 
 	if data == "" {
 		dir, err := os.UserConfigDir()

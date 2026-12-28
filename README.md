@@ -20,7 +20,7 @@
 - **状态一目了然**：服务器和它下面每条隧道的指示灯随真实状态变色——绿色正常，蓝色首次连接中，黄色断线重连中（闪烁），红色需要处理（认证失败、指纹变化、端口被占）。服务器断了，它下面的隧道不会继续显示绿色。
 - **凭据加密保存**：Windows 用 DPAPI，Android 用 Keystore（AES-GCM）。
 - **默认只监听 127.0.0.1**：映射出来的端口只在本机可达，不会变成新的公网入口；把隧道的监听地址改成 `0.0.0.0` 可以让局域网设备也能连（见下方安全说明）。
-- **Windows**：关闭窗口收进托盘、开机自启（静默启动到托盘）、托盘菜单里开关单条隧道。
+- **Windows**：关闭窗口收进托盘、开机自启（静默启动到托盘）。托盘图标左键显示主窗口，右键打开菜单：显示主窗口、每台服务器的隧道开关（在各自的子菜单里）、全部停止、重启、退出。
 - **Android**：前台服务保持隧道运行，通知栏显示状态，网络切换时立即重连；可选“稳定模式”（熄屏时保持唤醒，减少掉线，更耗电）。
 - 中文/英文界面，浅色/深色主题，日志和流量统计，单独开关每条隧道。
 
@@ -69,7 +69,9 @@ scripts/build-windows.sh
 | `-data <目录>` | 改用别的数据目录 |
 | `-hidden` | 启动后不显示窗口，只在托盘里（开机自启用的就是它） |
 
-在“设置”里打开“开机自启”会写入当前用户的注册表启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，项名 `com.vj1024.sshtunnel`）；关掉开关会删除它。默认点关闭按钮是收进托盘而不是退出，隧道继续运行；要退出用托盘菜单里的“退出”，或者在设置里关掉“关闭窗口时最小化到托盘”。
+在“设置”里打开“开机自启”会写入当前用户的注册表启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，项名 `com.vj1024.sshtunnel`）；关掉开关会删除它。默认点关闭按钮是收进托盘而不是退出，隧道继续运行。
+
+要结束或重启程序，有两个地方，效果相同：托盘图标的右键菜单（“重启”“退出”固定在最后两行，隧道再多也不会被挤出屏幕），以及“设置 → Windows”里的“重启程序”“退出程序”。“重启”会用原来的参数（包括 `-hidden`）把程序再拉起来，配置和隧道原样恢复——程序文件被新版本替换后，也是靠它切到新版。
 
 ### 无界面服务端
 
@@ -132,7 +134,7 @@ node scripts/e2e-windows.mjs --autostart   # 另外开关一次开机自启（�
 (cd android && ./gradlew :app:lintRelease) # Android Lint，报告在 android/app/build/reports/
 ```
 
-`scripts/e2e-windows.mjs` 会自己启动测试 SSH 服务器和 `bin/ssh-tunnel.exe`（空配置、临时数据目录），通过 WebView2 的 DevTools 端口操作界面：添加服务器、确认指纹、通过隧道访问、开关隧道、输错密码再改对、从文件对话框导入私钥并用它登录（用 `ssh-keygen` 现生成一对测试密钥）、服务器换了指纹被拒绝、删除服务器。文件对话框由 `scripts/e2e-dialog.ps1` 在后台操作，不需要切到前台。失败时把窗口截图存到 `bin/e2e-failed.png`，并打印窗口文字和引擎状态。
+`scripts/e2e-windows.mjs` 会自己启动测试 SSH 服务器和 `bin/ssh-tunnel.exe`（空配置、临时数据目录），通过 WebView2 的 DevTools 端口操作界面：添加服务器、确认指纹、通过隧道访问、开关隧道、输错密码再改对、从文件对话框导入私钥并用它登录（用 `ssh-keygen` 现生成一对测试密钥）、服务器换了指纹被拒绝、重启程序并确认隧道自己恢复、删除服务器、从设置里退出。文件对话框由 `scripts/e2e-dialog.ps1` 在后台操作，不需要切到前台。失败时把窗口截图存到 `bin/e2e-failed.png`，并打印窗口文字和引擎状态。
 
 想自己看真实窗口里的情况：
 
@@ -164,6 +166,7 @@ node scripts/webview-check.mjs --eval "document.title" --screenshot shot.png
 | `platform.openUrl` | `{url}` | 用系统浏览器打开 http/https 链接 |
 | `platform.batteryGuide` | | Android：引导关闭电池优化 |
 | `platform.importPrivateKey` | | Windows / Android：弹出系统的文件对话框选一个私钥文件，返回 `{path, content}`，取消时返回 `null`。平台支持时 `platform.get` 的能力里有 `importKey`，没有的平台（无界面服务端）由界面自己显示文件选择框 |
+| `platform.restart` | | Windows：用原参数重启程序；旧进程退出后新进程才启动，所以不会撞上单实例锁 |
 | `platform.quit` | | Windows：退出程序 |
 
 连接错误分为几类，决定了引擎怎么处理：`network`（自动重试）、`auth` / `config` / `hostkey_mismatch`（停下来等人处理）、`hostkey`（等待确认指纹）。

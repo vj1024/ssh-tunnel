@@ -21,6 +21,8 @@ const (
 	// FeatureImportKey: platform.importPrivateKey opens a native file picker.
 	// Without it the UI falls back to a plain file input.
 	FeatureImportKey = "importKey"
+	// FeatureRestart: platform.restart and platform.quit are available.
+	FeatureRestart = "restart"
 )
 
 // Info describes the shell the UI is running in.

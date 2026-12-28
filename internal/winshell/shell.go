@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +29,10 @@ import (
 // EventName is the Wails event that carries engine events to the UI, as a
 // JSON string.
 const EventName = "engine:event"
+
+// RestartWaitFlag is the argument the restart helper runs with; see
+// RunRestartHelper.
+const RestartWaitFlag = "--restart-wait"
 
 const (
 	appName = "SSH Tunnel"
@@ -58,6 +65,7 @@ type Shell struct {
 	closeToTray bool
 	menuTimer   *time.Timer
 	menuSig     string
+	menuReady   bool
 }
 
 // Call invokes an API method and returns the result as JSON.
@@ -151,10 +159,13 @@ type handler struct{ sh *Shell }
 
 func (h handler) Info(context.Context) platform.Info {
 	return platform.Info{
-		ID:       "windows",
-		Name:     appName,
-		Version:  h.sh.opts.Version,
-		Features: []string{platform.FeatureTray, platform.FeatureAutostart, platform.FeatureOpenURL, platform.FeatureImportKey},
+		ID:      "windows",
+		Name:    appName,
+		Version: h.sh.opts.Version,
+		Features: []string{
+			platform.FeatureTray, platform.FeatureAutostart, platform.FeatureOpenURL,
+			platform.FeatureImportKey, platform.FeatureRestart,
+		},
 		Settings: h.sh.platformSettings(),
 	}
 }
@@ -171,6 +182,9 @@ func (h handler) Call(_ context.Context, method string, params json.RawMessage) 
 		return nil, h.sh.app.Browser.OpenURL(p.URL)
 	case "platform.importPrivateKey":
 		return h.sh.importPrivateKey()
+	case "platform.restart":
+		h.sh.restart()
+		return nil, nil
 	case "platform.quit":
 		h.sh.quit()
 		return nil, nil
@@ -243,6 +257,71 @@ func (s *Shell) quit() {
 	application.InvokeAsync(s.app.Quit)
 }
 
+// restart quits and starts the program again with the same arguments. That
+// is also how a build that replaced the executable on disk gets to run: the
+// path is re-read when the helper starts, not from this process's image.
+func (s *Shell) restart() {
+	if err := startAgain(restartArgs(os.Getpid(), os.Args[1:])); err != nil {
+		// Better a program that keeps running than one that never comes back.
+		s.eng.Log(engine.LevelError, "无法重启："+err.Error())
+		return
+	}
+	s.quit()
+}
+
+// restartArgs is the command line of the helper: the flag that tells it to
+// wait, the old process, and then the arguments the program was started with.
+func restartArgs(pid int, args []string) []string {
+	return append([]string{RestartWaitFlag, strconv.Itoa(pid)}, args...)
+}
+
+// AfterRestartFlag strips the helper's own two arguments off a command line,
+// leaving what the program shall be started with.
+func AfterRestartFlag(args []string) []string {
+	if len(args) >= 2 && (args[0] == RestartWaitFlag || args[0] == "-restart-wait") {
+		return args[2:]
+	}
+	return args
+}
+
+// startAgain starts this executable with args and does not wait for it.
+func startAgain(args []string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, args...)
+	cmd.Dir, _ = os.Getwd()
+	return cmd.Start()
+}
+
+// RunRestartHelper is the executable's second role. Restart starts a copy
+// with RestartWaitFlag and the process id of the old instance before it
+// quits; the copy waits until that process is gone and then starts the
+// program with the arguments it was given. Starting at once would not do:
+// the new instance would meet the single-instance lock, hand over to the old
+// one and exit.
+func RunRestartHelper(pid int, args []string) {
+	if old, err := os.FindProcess(pid); err == nil {
+		exited := make(chan struct{})
+		go func() {
+			_, _ = old.Wait()
+			close(exited)
+		}()
+		// Should the old instance refuse to go, starting is still harmless:
+		// the new one then just brings the old window to the front.
+		select {
+		case <-exited:
+		case <-time.After(30 * time.Second):
+		}
+		// Its WebView still holds the browser profile for a moment.
+		time.Sleep(time.Second)
+	}
+	if err := startAgain(args); err != nil {
+		log.Print("ssh-tunnel: could not start again: ", err)
+	}
+}
+
 // onClosing hides the window instead of closing it, unless the user is
 // quitting or turned the behaviour off.
 func (s *Shell) onClosing(e *application.WindowEvent) {
@@ -311,42 +390,110 @@ func (s *Shell) refreshMenu() {
 	config := cfg.(engine.Config)
 	st := s.eng.State()
 	sig, summary := menuSignature(config, st), summarize(config, st)
+	items := trayMenu(config, st)
 	application.InvokeAsync(func() {
 		s.mu.Lock()
-		changed := sig != s.menuSig
+		changed := !s.menuReady || sig != s.menuSig
 		s.menuSig = sig
+		s.menuReady = true
 		s.mu.Unlock()
 		s.tray.SetTooltip(summary)
-		// Replacing the menu while it is open closes it, so only do it when
-		// something the menu shows actually changed.
+		// Wails rebuilds the popup in place and holds the rebuild back while
+		// the menu is open, so an open menu is safe; the check only spares
+		// the work when nothing the menu shows has changed.
 		if changed {
-			s.tray.SetMenu(s.buildMenu(config, st))
+			s.tray.SetMenu(s.buildMenu(items))
 		}
 	})
 }
 
-func (s *Shell) buildMenu(cfg engine.Config, st engine.State) *application.Menu {
-	menu := application.NewMenu()
-	menu.Add("显示主窗口").OnClick(func(*application.Context) { s.showWindow() })
+// trayAction is what a row of the tray menu does.
+type trayAction int
+
+const (
+	trayNone    trayAction = iota // a separator or a note
+	trayShow                      // bring the window back
+	trayStopAll                   // switch every tunnel off
+	trayToggle                    // switch one tunnel
+	trayRestart
+	trayQuit
+)
+
+// trayEntry is one row of the tray menu as plain data, so that the menu can
+// be checked without a running application; buildMenu renders it.
+type trayEntry struct {
+	label    string
+	sep      bool
+	disabled bool
+	checked  bool
+	action   trayAction
+	tunnelID string      // for trayToggle
+	entries  []trayEntry // a submenu
+}
+
+// trayMenu describes the tray menu. 重启 and 退出 are the last two rows
+// whatever else is configured, and the tunnels sit in a submenu per server,
+// so that the rows stay in view however many there are.
+func trayMenu(cfg engine.Config, st engine.State) []trayEntry {
+	items := []trayEntry{{label: "显示主窗口", action: trayShow}}
 	if len(cfg.Servers) > 0 {
-		menu.AddSeparator()
+		items = append(items, trayEntry{sep: true})
 		for _, srv := range cfg.Servers {
 			status, _ := statusOf(st, srv.ID)
-			menu.AddSectionHeader(fmt.Sprintf("%s（%s）", srv.Name, stateLabel(status)))
-			for _, tun := range srv.Tunnels {
-				item := menu.AddCheckbox(tun.DisplayName(), tun.Enabled)
-				id, enabled := tun.ID, tun.Enabled
-				item.OnClick(func(*application.Context) {
-					_, _ = s.eng.Call(context.Background(), "tunnel.setEnabled", mustJSON(map[string]any{"id": id, "enabled": !enabled}))
-				})
+			name := srv.Name
+			if name == "" {
+				name = "未命名服务器"
 			}
+			server := trayEntry{label: fmt.Sprintf("%s（%s）", name, stateLabel(status))}
+			if len(srv.Tunnels) == 0 {
+				server.entries = []trayEntry{{label: "没有隧道", disabled: true}}
+			}
+			for _, tun := range srv.Tunnels {
+				server.entries = append(server.entries, trayEntry{label: tun.DisplayName(), checked: tun.Enabled, action: trayToggle, tunnelID: tun.ID})
+			}
+			items = append(items, server)
 		}
-		menu.AddSeparator()
-		menu.Add("全部停止").OnClick(func(*application.Context) { s.stopAll(cfg) })
+		items = append(items, trayEntry{sep: true}, trayEntry{label: "全部停止", action: trayStopAll})
 	}
-	menu.AddSeparator()
-	menu.Add("退出").OnClick(func(*application.Context) { s.quit() })
+	return append(items, trayEntry{sep: true}, trayEntry{label: "重启", action: trayRestart}, trayEntry{label: "退出", action: trayQuit})
+}
+
+func (s *Shell) buildMenu(items []trayEntry) *application.Menu {
+	menu := application.NewMenu()
+	s.addEntries(menu, items)
 	return menu
+}
+
+func (s *Shell) addEntries(menu *application.Menu, items []trayEntry) {
+	for _, it := range items {
+		switch {
+		case it.sep:
+			menu.AddSeparator()
+		case it.entries != nil:
+			s.addEntries(menu.AddSubmenu(it.label), it.entries)
+		default:
+			item := menu.AddCheckbox(it.label, it.checked)
+			item.SetEnabled(!it.disabled)
+			item.OnClick(func(*application.Context) { s.trayClicked(it) })
+		}
+	}
+}
+
+func (s *Shell) trayClicked(it trayEntry) {
+	switch it.action {
+	case trayShow:
+		s.showWindow()
+	case trayStopAll:
+		if cfg, err := s.eng.Call(context.Background(), "config.get", nil); err == nil {
+			s.stopAll(cfg.(engine.Config))
+		}
+	case trayToggle:
+		_, _ = s.eng.Call(context.Background(), "tunnel.setEnabled", mustJSON(map[string]any{"id": it.tunnelID, "enabled": !it.checked}))
+	case trayRestart:
+		s.restart()
+	case trayQuit:
+		s.quit()
+	}
 }
 
 func (s *Shell) stopAll(cfg engine.Config) {

@@ -81,6 +81,21 @@ export function SettingsScreen() {
               onChange={(v) => setPlatformVal("closeToTray", v)}
             />
           )}
+          {feat("restart") && (
+            // A second way out next to the tray menu: closing the window only
+            // hides it, and the tray may be hard to reach.
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <span className="text-sm">{t("settings.app")}</span>
+              <div className="flex gap-2">
+                <button type="button" className="btn" onClick={() => void client.platformRestart().catch(() => {})}>
+                  {t("settings.restart")}
+                </button>
+                <button type="button" className="btn" onClick={() => void client.platformQuit().catch(() => {})}>
+                  {t("settings.quit")}
+                </button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 
