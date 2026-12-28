@@ -44,7 +44,7 @@ cmd/
   testsshd/      开发用的 SSH 服务器
   genicons/      生成图标
 android/       Android 工程
-scripts/       构建和验证脚本
+scripts/       构建、验证和发布脚本
 ```
 
 ## 构建与运行
@@ -170,6 +170,41 @@ node scripts/webview-check.mjs --eval "document.title" --screenshot shot.png
 | `platform.quit` | | Windows：退出程序 |
 
 连接错误分为几类，决定了引擎怎么处理：`network`（自动重试）、`auth` / `config` / `hostkey_mismatch`（停下来等人处理）、`hostkey`（等待确认指纹）。
+
+## 发布新版本
+
+发布用 `scripts/release.mjs`，和构建脚本一样在 Windows 上运行（要用到 PowerShell 和 Android SDK 里的 `aapt2`）。先把两个平台都构建好，改动都提交并推送：发布的包必须和 `VERSION`、和已推送的提交对得上，脚本会先逐项检查，任何一项不满足就停下并说明原因。
+
+- 已跟踪的文件没有未提交的改动，`HEAD` 和上游分支一致。
+- `bin/ssh-tunnel.exe` 和 `bin/sshtunnel-headless.exe` 的构建信息（`go version -m`）里的提交就是 `HEAD`，构建时没有未提交的改动，文件版本等于 `VERSION`。
+- `bin/ssh-tunnel-<版本>.apk` 的清单里版本等于 `VERSION`，它带的界面文件和 `ui/dist` 里的一致。
+- 标签 `v<版本>` 已经存在、却指向别的提交。
+
+```bash
+node scripts/release.mjs --dry-run   # 只检查和打包，不推送、不发布
+node scripts/release.mjs             # 检查、打包，然后推送标签、创建 release、上传附件
+```
+
+本地还没有 `v<版本>` 这个标签时，脚本会在 `HEAD` 上建好，`--dry-run` 也一样。之后如果又改了代码，标签就留在旧的提交上，下次运行会被最后一项拦下：用 `git tag -d v<版本>` 删掉再跑。
+
+打包结果在 `bin/release/v<版本>/`：`ssh-tunnel-<版本>-windows-x64.zip`（两个 exe）、`ssh-tunnel-<版本>.apk` 和 `SHA256SUMS.txt`。发布说明写在 `bin/release/v<版本>.md`（不入库）；没有这个文件时，用上一个 tag 以来的提交记录代替。
+
+正式发布需要 `GITHUB_TOKEN`，一个对本仓库有 Contents 读写权限的令牌（fine-grained 令牌选 *Contents: Read and write*）。仓库地址从 `origin` 远程识别；推送标签用的是 git 平时的凭据，和这个令牌无关。
+
+```bash
+GITHUB_TOKEN=<令牌> node scripts/release.mjs
+```
+
+release 先以草稿创建，三个附件都传完才公开发布，不会出现只有一半附件的 release。中途失败可以直接重跑：已经上传的附件不会再传，发布说明会更新。
+
+如果是用 Git Credential Manager 登录的 GitHub（`git credential-manager github login`），可以不另外建令牌，借用它保存的凭据。令牌只出现在这一条命令的环境变量里，不会显示出来；同样不要把它写进文件或贴到别处：
+
+```bash
+GITHUB_TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' | GCM_INTERACTIVE=never git credential fill | sed -n 's/^password=//p')" \
+  node scripts/release.mjs
+```
+
+发布之后，不带登录把附件下载一遍，用 `sha256sum -c SHA256SUMS.txt` 核对。
 
 ## 安全说明
 
