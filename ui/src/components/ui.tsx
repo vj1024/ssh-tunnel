@@ -6,11 +6,12 @@ import { useClickOutside } from "../hooks";
 import { dismissToast, useApp } from "../store";
 import { t } from "../i18n";
 
-export type DotTone = "green" | "sky" | "red" | "gray";
+export type DotTone = "green" | "sky" | "amber" | "red" | "gray";
 
 const dotColors: Record<DotTone, string> = {
   green: "bg-emerald-500",
   sky: "bg-sky-500",
+  amber: "bg-amber-500",
   red: "bg-red-500",
   gray: "bg-zinc-400 dark:bg-zinc-600",
 };
@@ -138,14 +139,32 @@ export function stateTone(state: string): { tone: DotTone; pulse: boolean } {
     case "listening":
       return { tone: "green", pulse: false };
     case "connecting":
-    case "reconnecting":
       return { tone: "sky", pulse: true };
+    case "reconnecting":
+      // A connection that was up and is gone is a warning, not a neutral blue.
+      return { tone: "amber", pulse: true };
     case "error":
     case "failed":
       return { tone: "red", pulse: false };
     default:
       return { tone: "gray", pulse: false };
   }
+}
+
+// A tunnel keeps its local port while its server reconnects, so "listening"
+// on its own does not mean that anything can go through: while the session
+// is down, the tunnel shows the session's state.
+export function tunnelTone(
+  tunnelState: string,
+  serverState: string | undefined,
+): { tone: DotTone; pulse: boolean } {
+  if (
+    tunnelState === "listening" &&
+    (serverState === "connecting" || serverState === "reconnecting" || serverState === "error")
+  ) {
+    return stateTone(serverState);
+  }
+  return stateTone(tunnelState);
 }
 
 export function stateLabel(state: string): string {

@@ -31,3 +31,8 @@ export function secondsUntil(retryAt: number, clockSkew: number): number {
 export function displayHost(host: string): string {
   return host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
 }
+
+/** "0.1.1" → "v0.1.1"; anything that is not a dotted number is shown as it is. */
+export function formatVersion(version: string): string {
+  return /^\d+(\.\d+)+/.test(version) ? `v${version}` : version;
+}

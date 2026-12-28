@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/android-env.sh
 
-VERSION="$(sed -n 's/^        versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)"
+VERSION="$(tr -d ' \t\r\n' < VERSION)"
 rm -rf android/app/src/main/assets
 mkdir -p android/app/src/main/assets bin
 if [ ! -f ui/dist/index.html ] || ! ls ui/dist/assets >/dev/null 2>&1; then

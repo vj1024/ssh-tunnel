@@ -10,6 +10,7 @@ import { client } from "./api/client";
 import type { Server, Theme } from "./api/types";
 import { Toasts } from "./components/ui";
 import { ConfirmDialog } from "./components/Modal";
+import { formatVersion } from "./format";
 import { TunnelsScreen } from "./screens/TunnelsScreen";
 import { LogsScreen } from "./screens/LogsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -62,6 +63,10 @@ export default function App() {
         <div className="flex items-center gap-2 px-4 py-3">
           <Network size={18} className="text-sky-600 dark:text-sky-400" aria-hidden />
           <h1 className="text-base font-bold">SSH Tunnel</h1>
+          {/* So that a window can be told apart from a build made before it. */}
+          {app.platform?.version && (
+            <span className="text-xs text-zinc-400 dark:text-zinc-500">{formatVersion(app.platform.version)}</span>
+          )}
           <span className="chip" title={t("summary.online", { on: connected, total })}>
             {t("summary.online", { on: connected, total })}
           </span>

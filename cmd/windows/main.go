@@ -15,7 +15,9 @@ import (
 )
 
 // Version is shown in the UI and in the executable's version resource.
-var Version = "0.1.0"
+// scripts/build-windows.sh sets it from the VERSION file; "dev" marks a
+// binary built without the script.
+var Version = "dev"
 
 func main() {
 	var (

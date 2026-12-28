@@ -13,7 +13,7 @@
 // --autostart also toggles the app's own HKCU Run entry on and off.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -239,10 +239,18 @@ try {
       return true;
     }
   };
+  // Classes of the first card's two status dots: the server's and its first tunnel's.
+  const dotClasses = () =>
+    evaluate(`(() => {
+      const card = document.querySelector('main section');
+      return [card.querySelector('span[aria-hidden]'), card.querySelector('ul li span[aria-hidden]')].map((d) => d.className);
+    })()`);
 
   console.log("1. first run");
   await waitFor("document.body.innerText.includes('添加服务器')", "the empty state");
   check("the window shows the empty state", await evaluate("__t.text().includes('0/0 在线')"));
+  const version = readFileSync(join(root, "VERSION"), "utf8").trim();
+  check(`the window names its version (v${version})`, await evaluate(`document.querySelector('header').innerText.includes('v${version}')`));
   await evaluate("__t.button('设置').click(), true");
   await waitFor("__t.text().includes('通用')", "the settings tab");
   check(
@@ -282,6 +290,7 @@ try {
   await evaluate("__t.button('信任并连接').click(), true");
   await waitFor("__t.text().includes('已连接') && __t.text().includes('1/1 在线')", "the connected state");
   check("the server connects", true);
+  check("the server and its tunnel are green while connected", (await dotClasses()).every((c) => c.includes("bg-emerald-500")));
   await eventually(throughTunnel, "traffic through the tunnel");
   check("an HTTP request reaches the remote-only port through the tunnel", true);
   await waitFor("/\\d+ ms/.test(__t.text())", "the latency reading");
@@ -290,7 +299,49 @@ try {
   check("traffic counters update without a connection change", true);
   console.log(`      screenshot: ${await shot(join(root, "bin", "e2e-windows.png"))}`);
 
-  console.log("4. toggle the tunnel");
+  console.log("4. typing keeps focus while the engine reports changes");
+  await evaluate("__t.button('添加隧道').click(), true");
+  await waitFor("!!document.querySelector('[role=\"dialog\"]')", "the server editor");
+  const lastRow = "(() => { const rows = document.querySelectorAll('[role=\"dialog\"] .rounded-lg.border.p-3'); return rows[rows.length - 1]; })()";
+  const portField = `${lastRow}.querySelector('input[aria-label="监听端口"]')`;
+  const nameField = `${lastRow}.querySelector('input[aria-label="名称"]')`;
+  check("添加隧道 puts the cursor in the new row's port field", await evaluate(`document.activeElement === ${portField}`));
+
+  // Typed as real key strokes, while traffic keeps the engine reporting a new
+  // state about once a second. (Input.insertText would not do: it refocuses
+  // the field by itself and so hides a lost focus.)
+  const type = async (text) => {
+    for (const key of text) {
+      await send("Input.dispatchKeyEvent", { type: "keyDown", key, text: key, unmodifiedText: key });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key });
+    }
+  };
+  let typing = true;
+  const traffic = (async () => {
+    while (typing) await throughTunnel();
+  })();
+  try {
+    await type("8088");
+    await sleep(2500);
+    check("the cursor is still in the port field after engine updates", await evaluate(`document.activeElement === ${portField}`));
+    check("the typed port is in the field", (await evaluate(`${portField}.value`)) === "8088");
+    await type("9");
+    check("typing goes on where it stopped", (await evaluate(`${portField}.value`)) === "80889");
+
+    await evaluate(`${nameField}.focus(), true`);
+    await type("web");
+    await sleep(2500);
+    check("the cursor is still in the name field after engine updates", await evaluate(`document.activeElement === ${nameField}`));
+    await type("-ui");
+    check("the typed name is in the field", (await evaluate(`${nameField}.value`)) === "web-ui");
+  } finally {
+    typing = false;
+    await traffic;
+  }
+  await evaluate("__t.button('取消').click(), true");
+  await waitFor("!document.querySelector('[role=\"dialog\"]')", "the editor to close");
+
+  console.log("5. toggle the tunnel");
   await evaluate("document.querySelector('button[role=\"switch\"]').click(), true");
   await eventually(closed, "the local port to close");
   check("disabling the tunnel closes the local port", true);
@@ -298,7 +349,7 @@ try {
   await eventually(throughTunnel, "the local port to reopen");
   check("enabling it again reopens the port", true);
 
-  console.log("5. retry now on a live session");
+  console.log("6. retry now on a live session");
   await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
   await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
   await evaluate("__t.button('立即重试', '[role=\"menu\"]').click(), true");
@@ -308,7 +359,7 @@ try {
     await evaluate("__t.text().includes('已连接') && /\\d+ ms/.test(__t.text())"),
   );
 
-  console.log("6. wrong password");
+  console.log("7. wrong password");
   await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
   await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
   await evaluate("__t.button('编辑', '[role=\"menu\"]').click(), true");
@@ -318,7 +369,11 @@ try {
     __t.button('保存').click();
   })()`);
   await waitFor("!document.querySelector('[role=\"dialog\"]') && !!__t.button('重试')", "the error banner");
-  check("an authentication failure is shown and stops the retries", await evaluate("__t.text().includes('认证失败：用户名或密码错误')"));
+  check(
+    "an authentication failure is shown and stops the retries",
+    await evaluate("__t.text().includes('认证失败：用户名或密码错误')"),
+  );
+  check("the server and its tunnel turn red", (await dotClasses()).every((c) => c.includes("bg-red-500")));
   check("the confirmed host key is kept when the endpoint is unchanged", !(await evaluate("__t.text().includes('首次连接')")));
   await evaluate("__t.button('编辑').click(), true");
   await waitFor("!!document.querySelector('[role=\"dialog\"]')", "the server editor");
@@ -329,7 +384,7 @@ try {
   await waitFor("!document.querySelector('[role=\"dialog\"]') && __t.text().includes('已连接')", "the reconnect");
   check("fixing the password reconnects without a new host key prompt", !(await evaluate("__t.text().includes('首次连接')")));
 
-  console.log("7. import a private key");
+  console.log("8. import a private key");
   await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
   await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
   await evaluate("__t.button('编辑', '[role=\"menu\"]').click(), true");
@@ -371,10 +426,14 @@ try {
   await eventually(throughTunnel, "traffic through the tunnel");
   check("the tunnel works over the key-authenticated connection", true);
 
-  console.log("8. the server comes back with another host key");
+  console.log("9. the server comes back with another host key");
   for (const child of children) if (child !== app) child.kill();
   await waitFor("__t.text().includes('重连中')", "the reconnecting state", 20000);
   check("losing the server leads to automatic retries", true);
+  check(
+    "the server and its tunnel turn yellow while reconnecting",
+    (await dotClasses()).every((c) => c.includes("bg-amber-500") && c.includes("animate-pulse")),
+  );
   const secondKey = await startSshd(sshPort, httpPort);
   if (secondKey === fingerprint) throw new Error("the test server reused its host key");
   await waitFor("__t.text().includes('主机指纹已变化')", "the mismatch warning");
@@ -384,8 +443,9 @@ try {
   await waitFor("__t.text().includes('已连接')", "the reconnect after updating the key");
   await eventually(throughTunnel, "traffic through the tunnel");
   check("updating the key reconnects", true);
+  check("both are green again", (await dotClasses()).every((c) => c.includes("bg-emerald-500")));
 
-  console.log("9. delete the server");
+  console.log("10. delete the server");
   await evaluate("document.querySelector('button[aria-label=\"更多操作\"]').click(), true");
   await waitFor("!!document.querySelector('[role=\"menu\"]')", "the server menu");
   await evaluate("__t.button('删除', '[role=\"menu\"]').click(), true");
@@ -396,7 +456,7 @@ try {
   check("the list refreshes and the tunnel stops", true);
 
   if (process.argv.includes("--autostart")) {
-    console.log("10. start with Windows (toggles the HKCU Run entry)");
+    console.log("11. start with Windows (toggles the HKCU Run entry)");
     if (runEntry() !== "") throw new Error("an autostart entry already exists; turn the setting off in the real app first");
     const settings = (await evaluate(engineCall("config.get"))).settings;
     const save = (autostart) =>

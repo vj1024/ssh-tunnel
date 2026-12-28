@@ -4,6 +4,7 @@
 import { BatteryCharging } from "lucide-react";
 import type { ReactNode } from "react";
 import { client } from "../api/client";
+import { formatVersion } from "../format";
 import { t } from "../i18n";
 import { runAction, updateSettings, useApp } from "../store";
 import { Switch } from "../components/ui";
@@ -123,7 +124,9 @@ export function SettingsScreen() {
         <div className="flex items-center justify-between py-1.5">
           <span className="text-sm font-medium">SSH Tunnel</span>
           <span className="text-xs text-zinc-500 dark:text-zinc-400">
-            {platform ? `${platform.name} · ${platform.version || t("settings.versionUnknown")}` : t("settings.versionUnknown")}
+            {platform
+              ? `${platform.name} · ${platform.version ? formatVersion(platform.version) : t("settings.versionUnknown")}`
+              : t("settings.versionUnknown")}
           </span>
         </div>
       </Card>

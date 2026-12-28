@@ -17,15 +17,29 @@ export function Modal({
   footer?: ReactNode;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
+  // The app re-renders on every engine event and hands down a new onClose
+  // each time, so the Escape listener reads it through a ref.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
-    boxRef.current?.focus();
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
+
+  // The dialog takes focus once, when it opens. After that focus stays where
+  // the user put it: moving it again on every engine event dropped whatever
+  // was being typed. A field that already took focus (the editor focuses the
+  // new row's port) is left alone.
+  useEffect(() => {
+    const box = boxRef.current;
+    if (box && !box.contains(document.activeElement)) box.focus();
+  }, []);
 
   return (
     <div

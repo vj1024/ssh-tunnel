@@ -17,7 +17,6 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -26,6 +25,10 @@ import (
 	"github.com/vj1024/ssh-tunnel/internal/platform"
 	"github.com/vj1024/ssh-tunnel/internal/securestore"
 )
+
+// Version is reported to the UI. scripts/build-windows.sh sets it from the
+// VERSION file.
+var Version = "dev"
 
 func main() {
 	var (
@@ -269,7 +272,7 @@ func (headless) Info(context.Context) platform.Info {
 	return platform.Info{
 		ID:       "headless",
 		Name:     "SSH Tunnel (headless)",
-		Version:  runtime.GOOS + "/" + runtime.GOARCH,
+		Version:  Version,
 		Features: []string{platform.FeatureOpenURL},
 		Settings: map[string]any{},
 	}

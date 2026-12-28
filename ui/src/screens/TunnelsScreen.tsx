@@ -17,7 +17,7 @@ import { t } from "../i18n";
 import { useNow } from "../hooks";
 import { runAction, useApp } from "../store";
 import type { Server, ServerStatus, Tunnel, TunnelStatus } from "../api/types";
-import { DropdownMenu, StatusDot, Switch, stateLabel, stateTone } from "../components/ui";
+import { DropdownMenu, StatusDot, Switch, stateLabel, stateTone, tunnelTone } from "../components/ui";
 
 interface Props {
   onEditServer: (server: Server) => void;
@@ -102,6 +102,7 @@ function ServerCard({
               key={tun.id}
               tunnel={tun}
               status={ts}
+              serverState={st}
               openUrlAvailable={platform?.features.includes("openUrl") ?? false}
             />
           ))}
@@ -186,7 +187,7 @@ function RetryCountdown({ retryAt, attempt }: { retryAt: number; attempt: number
   const { clockSkew } = useApp();
   const sec = secondsUntil(retryAt, clockSkew);
   return (
-    <p className="mt-0.5 text-xs text-sky-600 dark:text-sky-400">
+    <p className="mt-0.5 text-xs text-amber-600 dark:text-amber-400">
       {t("server.retryIn", { sec, n: attempt })}
     </p>
   );
@@ -257,13 +258,16 @@ function ErrorBanner({
 function TunnelRow({
   tunnel,
   status,
+  serverState,
   openUrlAvailable,
 }: {
   tunnel: Tunnel;
   status?: TunnelStatus;
+  /** State of the owning server's session, which decides what the dot means. */
+  serverState: string;
   openUrlAvailable: boolean;
 }) {
-  const { tone } = stateTone(status?.state ?? "off");
+  const { tone, pulse } = tunnelTone(status?.state ?? "off", serverState);
   const [copied, setCopied] = useState(false);
   const title = tunnel.name || (tunnel.type === "socks5" ? t("tunnel.socks5") : t("tunnel.local"));
   const listen = `${displayHost(tunnel.listenAddr)}:${tunnel.listenPort}`;
@@ -294,7 +298,7 @@ function TunnelRow({
   return (
     <li className="flex items-center gap-3 px-4 py-2.5">
       <span className="mt-0.5">
-        <StatusDot tone={tone} />
+        <StatusDot tone={tone} pulse={pulse} />
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2">

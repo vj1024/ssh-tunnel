@@ -4,6 +4,15 @@ plugins {
     id("com.android.application")
 }
 
+// The version is the repository's VERSION file, shared with the Windows
+// build: three numbers, raised before building a package. versionCode follows
+// from it (0.1.1 -> 101), so a new package installs over an older one.
+val appVersion = rootProject.file("../VERSION").readText().trim()
+require(Regex("""\d+\.\d+\.\d+""").matches(appVersion)) {
+    "VERSION must be three numbers such as 0.1.1, found '$appVersion'"
+}
+val (major, minor, patch) = appVersion.split(".").map { it.toInt() }
+
 android {
     namespace = "com.vj1024.sshtunnel"
     compileSdk = 37
@@ -12,8 +21,8 @@ android {
         applicationId = "com.vj1024.sshtunnel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = major * 10000 + minor * 100 + patch
+        versionName = appVersion
     }
 
     signingConfigs {
